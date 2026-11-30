@@ -1,8 +1,6 @@
 # mono.notepad
 
-*Just you and your words.*
-
-mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.2.3** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, and live document statistics.
+mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.3** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, Find and Replace, Go to Line, and native-view scrollbars.
 
 ## Download the Windows build
 
@@ -31,7 +29,9 @@ Click the document icon or press F10 to open the application menu. Right-click a
 
 Open **File → Settings** to choose the theme, optional animations, editor font, and base font size. Preferences are applied immediately and stored locally.
 
-Use **View → Word wrap** to switch between wrapping and horizontal scrolling. The dot on a tab marks unsaved changes. Closing a modified tab or the window prompts you to save, discard, or cancel.
+Use **Ctrl+F** to find and **Ctrl+H** to expand Replace. F3 and Shift+F3 navigate matches. **Ctrl+G** jumps to a one-based logical line. Escape dismisses the active menu, dialog, or Find panel.
+
+Use **View → Word wrap** to switch between wrapping and horizontal scrolling. Scroll by wheel, dragging a thumb, or clicking a scrollbar track. Use Shift+wheel to pan horizontally in unwrapped text. The dot on a tab marks unsaved changes. Closing a modified tab or the window prompts you to save, discard, or cancel.
 
 Existing UTF-8 files keep their BOM and line endings. New files use UTF-8 without a BOM and CRLF line endings. Text that fails UTF-8 validation or contains NUL characters is rejected.
 

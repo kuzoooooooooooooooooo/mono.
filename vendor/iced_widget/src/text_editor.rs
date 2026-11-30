@@ -63,6 +63,11 @@ pub use text::editor::{
     Action, Cursor, Edit, Line, LineEnding, Motion, Position, Selection,
 };
 
+type DragCallback<'a, Editor, Message> =
+    Box<dyn Fn(&mut Editor, Point, Vector) -> Option<Message> + 'a>;
+type Decoration<'a, Editor, Renderer, Theme> =
+    Box<dyn Fn(&Editor, &mut Renderer, &Theme, Rectangle) + 'a>;
+
 /// A multi-line text input.
 ///
 /// # Example
@@ -122,6 +127,8 @@ pub struct TextEditor<
     class: Theme::Class<'a>,
     key_binding: Option<Box<dyn Fn(KeyPress) -> Option<Binding<Message>> + 'a>>,
     on_edit: Option<Box<dyn Fn(Action) -> Message + 'a>>,
+    on_drag: Option<DragCallback<'a, Renderer::Editor, Message>>,
+    decoration: Option<Decoration<'a, Renderer::Editor, Renderer, Theme>>,
     highlighter_settings: Highlighter::Settings,
     highlighter_format: fn(
         &Highlighter::Highlight,
@@ -154,6 +161,8 @@ where
             class: <Theme as Catalog>::default(),
             key_binding: None,
             on_edit: None,
+            on_drag: None,
+            decoration: None,
             highlighter_settings: (),
             highlighter_format: |_highlight, _theme| {
                 highlighter::Format::default()
@@ -256,6 +265,26 @@ where
         self
     }
 
+    /// Handle selection drags directly and publish only when the viewport or selection changes.
+    /// Pointer drags outside the text viewport also receive edge-scroll deltas.
+    pub fn on_drag(
+        mut self,
+        callback: impl Fn(&mut Renderer::Editor, Point, Vector) -> Option<Message>
+        + 'a,
+    ) -> Self {
+        self.on_drag = Some(Box::new(callback));
+        self
+    }
+
+    /// Draw backgrounds between the editor surface and its text.
+    pub fn decorate(
+        mut self,
+        draw: impl Fn(&Renderer::Editor, &mut Renderer, &Theme, Rectangle) + 'a,
+    ) -> Self {
+        self.decoration = Some(Box::new(draw));
+        self
+    }
+
     /// Highlights the [`TextEditor`] using the given syntax and theme.
     #[cfg(feature = "highlighter")]
     pub fn highlight(
@@ -301,6 +330,8 @@ where
             class: self.class,
             key_binding: self.key_binding,
             on_edit: self.on_edit,
+            on_drag: self.on_drag,
+            decoration: self.decoration,
             highlighter_settings: settings,
             highlighter_format: to_format,
             last_status: self.last_status,
@@ -422,6 +453,19 @@ where
         internal.editor.move_to(cursor);
     }
 
+    /// Inspect the renderer's actual editor without copying its buffer.
+    pub fn with_editor<T>(&self, inspect: impl FnOnce(&R::Editor) -> T) -> T {
+        inspect(&self.0.borrow().editor)
+    }
+
+    /// Update the native editor with exclusive access to the content.
+    pub fn with_editor_mut<T>(
+        &mut self,
+        update: impl FnOnce(&mut R::Editor) -> T,
+    ) -> T {
+        update(&mut self.0.get_mut().editor)
+    }
+
     /// Returns the current cursor position of the [`Content`].
     pub fn cursor(&self) -> Cursor {
         self.0.borrow().editor.cursor()
@@ -526,6 +570,7 @@ pub struct State<Highlighter: text::Highlighter> {
     preedit: Option<input_method::Preedit>,
     last_click: Option<mouse::Click>,
     drag_click: Option<mouse::click::Kind>,
+    edge_scroll: Option<(Point, Instant)>,
     partial_scroll: f32,
     last_theme: RefCell<Option<String>>,
     highlighter: RefCell<Highlighter>,
@@ -584,6 +629,21 @@ impl<Highlighter: text::Highlighter> operation::Focusable
     }
 }
 
+fn edge_drag(position: Point, size: Size) -> Vector {
+    let clamped = Point::new(
+        position.x.clamp(0.0, size.width),
+        position.y.clamp(0.0, size.height),
+    );
+    let step = |distance: f32| {
+        if distance == 0.0 {
+            0.0
+        } else {
+            distance.signum() * (2.0 + distance.abs() * 0.18).min(42.0)
+        }
+    };
+    Vector::new(step(position.x - clamped.x), step(position.y - clamped.y))
+}
+
 impl<Highlighter, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
     for TextEditor<'_, Highlighter, Message, Theme, Renderer>
 where
@@ -601,6 +661,7 @@ where
             preedit: None,
             last_click: None,
             drag_click: None,
+            edge_scroll: None,
             partial_scroll: 0.0,
             last_theme: RefCell::default(),
             highlighter: RefCell::new(Highlighter::new(
@@ -698,6 +759,8 @@ where
 
         match event {
             Event::Window(window::Event::Unfocused) => {
+                state.drag_click = None;
+                state.edge_scroll = None;
                 if let Some(focus) = &mut state.focus {
                     focus.is_window_focused = false;
                 }
@@ -711,6 +774,28 @@ where
                 }
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
+                if let Some((position, due)) = state.edge_scroll {
+                    if *now >= due {
+                        let bounds = layout.bounds().shrink(self.padding);
+                        let delta = edge_drag(position, bounds.size());
+                        if let Some(callback) = &self.on_drag
+                            && let Some(message) = callback(
+                                &mut self.content.0.borrow_mut().editor,
+                                position,
+                                delta,
+                            )
+                        {
+                            let next = *now + Duration::from_millis(16);
+                            state.edge_scroll = Some((position, next));
+                            shell.request_redraw_at(next);
+                            shell.publish(message);
+                        } else {
+                            state.edge_scroll = None;
+                        }
+                    } else {
+                        shell.request_redraw_at(due);
+                    }
+                }
                 if let Some(focus) = &mut state.focus
                     && focus.is_window_focused
                 {
@@ -751,15 +836,40 @@ where
                     state.focus = Some(Focus::now());
                     state.last_click = Some(click);
                     state.drag_click = Some(click.kind());
+                    state.edge_scroll = None;
 
                     shell.publish(on_edit(action));
                     shell.capture_event();
                 }
                 Update::Drag(position) => {
-                    shell.publish(on_edit(Action::Drag(position)));
+                    if let Some(callback) = &self.on_drag {
+                        let bounds = layout.bounds().shrink(self.padding);
+                        let delta = edge_drag(position, bounds.size());
+                        if let Some(message) = callback(
+                            &mut self.content.0.borrow_mut().editor,
+                            position,
+                            Vector::ZERO,
+                        ) {
+                            shell.publish(message);
+                        }
+                        if delta == Vector::ZERO {
+                            state.edge_scroll = None;
+                        } else {
+                            let due = state.edge_scroll.map_or_else(
+                                || Instant::now() + Duration::from_millis(16),
+                                |(_, due)| due,
+                            );
+                            state.edge_scroll = Some((position, due));
+                            shell.request_redraw_at(due);
+                        }
+                        shell.capture_event();
+                    } else if cursor.is_over(layout.bounds()) {
+                        shell.publish(on_edit(Action::Drag(position)));
+                    }
                 }
                 Update::Release => {
                     state.drag_click = None;
+                    state.edge_scroll = None;
                 }
                 Update::Scroll(lines) => {
                     let bounds = self.content.0.borrow().editor.bounds();
@@ -985,6 +1095,9 @@ where
         );
 
         let text_bounds = bounds.shrink(self.padding);
+        if let Some(decorate) = &self.decoration {
+            decorate(&internal.editor, renderer, theme, text_bounds);
+        }
 
         if internal.editor.is_empty() {
             if let Some(placeholder) = self.placeholder.clone() {
@@ -1308,8 +1421,11 @@ impl<Message> Update<Message> {
                 }
                 mouse::Event::CursorMoved { .. } => match state.drag_click {
                     Some(mouse::click::Kind::Single) => {
-                        let cursor_position = cursor.position_in(bounds)?
-                            - Vector::new(padding.left, padding.top);
+                        let cursor_position = cursor.position()?
+                            - Vector::new(
+                                bounds.x + padding.left,
+                                bounds.y + padding.top,
+                            );
 
                         Some(Update::Drag(cursor_position))
                     }

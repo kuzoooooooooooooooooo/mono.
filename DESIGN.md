@@ -1,6 +1,6 @@
 # mono. design
 
-mono.notepad opens at 1000 × 700 logical pixels. A single 36 px title bar holds the document icon and application menu, tabs, new tab button, drag space, and window controls. A 24 px status bar leaves the rest of the window to the editor.
+mono.notepad opens at 1000 × 700 logical pixels. A single 36 px title bar holds the document icon and application menu, tabs, new tab button, drag space, and window controls. A 25 px status bar leaves the rest of the window to the editor.
 
 | Role | Dark | Light |
 | --- | --- | --- |
@@ -17,9 +17,9 @@ mono.notepad opens at 1000 × 700 logical pixels. A single 36 px title bar holds
 | Product accent | `#B5BDED` | `#62699D` |
 | Text on accent | `#080808` | `#FFFFFF` |
 
-Dark is the default. Both palettes use the same layout, marks, and controls. The modal scrim reaches 62% black in Dark and 30% in Light. The editor selection uses the active accent at 30% opacity.
+Dark is the default. Both palettes use the same layout, marks, and controls. The modal scrim reaches 62% black in Dark and 30% in Light. The editor selection uses the active accent at 30% opacity. Search matches use a muted fill with a stronger lavender fill for the active result.
 
-Use locally embedded Figtree Regular at 12 logical px for general labels and tabs, and 11 logical px for menu labels and shortcuts. Iced uses system font fallback for Ukrainian and other Cyrillic text, symbols, and emoji. The editor uses Consolas on Windows. The editor defaults to 15 logical px and uses advanced shaping and system font fallback. Keep its padding at 12 px vertically and 16 px horizontally.
+Use locally embedded Figtree Regular at 13 logical px for general labels, status text, and tabs, and 12 logical px for descriptions, menu labels, and shortcuts. Dialog headings are 19 px. Iced uses system font fallback for Ukrainian and other Cyrillic text, symbols, and emoji. The editor uses Consolas on Windows. The editor defaults to 15 logical px and uses advanced shaping and system font fallback. Keep its padding at 12 px vertically and 16 px horizontally.
 
 The local app mark is an outlined document with a lavender line. The executable and taskbar use a rasterized version of the same mark. Caption icons fit a 16 px box. Use flat surfaces, one-pixel borders, and 4–6 px corner radii.
 
@@ -31,7 +31,7 @@ The local app mark is an outlined document with a lavender line. The executable 
 
 ## Settings and motion
 
-File → Settings contains Appearance and Editor. Appearance uses the theme dropdown and a single animation switch. Editor uses font family and base size dropdowns. Changes apply immediately. Tab or Up and Down select controls. Left and Right change values. Escape closes the dialog. Settings ends after the last editor preference, with an inline error only if saving fails. Keep the footer absent unless the owner requests it. Help → About mono.notepad carries the version.
+File → Settings contains Appearance and Editor. Appearance uses the theme dropdown and a single animation switch. Editor uses font family and base size dropdowns. Changes apply immediately. Tab or Up and Down select controls. Left and Right change values. Escape closes the dialog. Settings ends after the last editor preference, with an inline error only if saving fails. Keep the footer absent unless the owner requests it. Help → About mono.notepad shows the version and primary brand slogan. The former product tagline was removed and should stay absent.
 
 | Transition | Duration |
 | --- | --- |
@@ -45,9 +45,15 @@ File → Settings contains Appearance and Editor. Appearance uses the theme drop
 
 Menu transitions fade the surface, borders, rows, and glyph alpha in place. They retain the existing layout and rasterization. The active menu accepts input immediately. A disappearing menu is draw-only. Reopening the same surface can resume from the current opacity. The Settings option list closes immediately because Iced removes its overlay on dismissal. The control settles separately. The toggle thumb changes position immediately, and switching animations off cancels all motion immediately. There is no offscreen text scaling or animation timer.
 
+## Editor scrollbars and navigation
+
+Use a 7 px rounded gray thumb in a 14 px interaction gutter. Leave the track transparent and vary thumb contrast on hover and while dragging. Keep the right gutter stable, and reserve the bottom gutter in unwrapped mode. The scrollbars appear on overflow and follow the editor's native offsets. Thumb feedback and scrolling are immediate.
+
+Find sits below the title bar. It uses a query field, Aa and Ab toggles, a match counter, and previous, next, and close controls. Replace expands into a second compact row. Keep focus in the query or replacement field while updating matches. Go to Line uses a small modal with a positive logical line number and the current line count.
+
 ## Small UI text
 
-Settings labels and descriptions, collapsed choices, and menu rows use a 16 logical px line height. It maps to whole physical line heights at 100%, 125%, 150%, and 200%. Existing 11 and 12 px font sizes stay in place. Small secondary text in Dark uses `#949494` for added contrast. This is a readability adjustment. The Windows screenshot alone does not identify the source of the reported softness.
+Settings labels and descriptions, collapsed choices, and menu rows use an 18 logical px line height. Small secondary text in Dark uses `#949494` for contrast. Figtree Regular and its existing weight remain the interface font. Verify the larger labels at native capture resolution on Windows at 100%, 125%, 150%, and 200%. Keep the configurable editor size at 15 logical px by default.
 
 ## Visual reference and font license
 
@@ -62,7 +68,6 @@ The bundled [Figtree Regular](assets/fonts/Figtree-Regular.ttf) is the original 
 | Brand | mono. |
 | Primary slogan | Small apps. No bloat. |
 | Secondary slogan | Designed to be different. |
-| mono.notepad tagline | Just you and your words. |
 
 ### Official manifesto
 

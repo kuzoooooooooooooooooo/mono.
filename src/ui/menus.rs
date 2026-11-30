@@ -12,7 +12,7 @@ use crate::theme;
 const TOP: f32 = super::chrome::HEIGHT + 1.0;
 const INSET: f32 = 6.0;
 const ROOT_WIDTH: f32 = 108.0;
-const MENU_WIDTH: f32 = 212.0;
+const MENU_WIDTH: f32 = 224.0;
 const ROW_HEIGHT: f32 = 22.0;
 const ROW_GAP: f32 = 2.0;
 const PANEL_PADDING: f32 = 3.0;
@@ -132,10 +132,12 @@ fn panel<'a>(
         let focused = selected && popup.keyboard_focus;
         let weight = app.motion.menu_weight(action, std::time::Instant::now());
         let label = row![
-            text(item.label).size(11).line_height(theme::UI_LINE_HEIGHT),
+            text(item.label)
+                .size(theme::UI_SMALL)
+                .line_height(theme::UI_LINE_HEIGHT),
             Space::new().width(Fill),
             text(trailing)
-                .size(11)
+                .size(theme::UI_SMALL)
                 .line_height(theme::UI_LINE_HEIGHT)
                 .style(move |scheme| text::Style {
                     color: Some(theme::fade_color(

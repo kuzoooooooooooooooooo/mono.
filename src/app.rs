@@ -1,8 +1,11 @@
 mod menu;
 mod motion;
+mod search;
 
 pub use menu::*;
 pub use motion::Panel;
+use search::Search;
+pub use search::{FIND_INPUT, GOTO_INPUT, SearchMessage};
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,10 @@ pub enum Command {
     Copy,
     Paste,
     SelectAll,
+    Find,
+    FindNext(bool),
+    Replace,
+    GoToLine,
     Wrap,
     ZoomIn,
     ZoomOut,
@@ -72,6 +79,9 @@ pub enum Message {
     ActivateTab(u64),
     CloseTab(u64),
     Editor(Action),
+    EditorSelectionChanged,
+    EditorScroll(f32, f32),
+    Search(SearchMessage),
     Pasted(u64, Option<String>),
     Picked(Option<PathBuf>),
     CloseWindow(window::Id),
@@ -106,6 +116,7 @@ struct Close {
 enum Prompt {
     Unsaved(Close),
     About,
+    GoToLine,
     Settings(Option<SettingsField>),
     Error {
         message: String,
@@ -121,6 +132,7 @@ enum Picker {
 pub enum Notice<'a> {
     Unsaved,
     About,
+    GoToLine,
     Settings(Option<SettingsField>),
     Error(&'a str),
 }
@@ -144,6 +156,7 @@ pub struct App {
     pub system_light: bool,
     pub preferences_error: Option<String>,
     pub motion: Motion,
+    pub search: Search,
     preferences_path: Option<PathBuf>,
     next_id: u64,
     prompt: Option<Prompt>,
@@ -174,6 +187,7 @@ impl App {
             system_light: false,
             preferences_error: None,
             motion: Motion::default(),
+            search: Search::default(),
             preferences_path,
             next_id: 0,
             prompt: None,
@@ -195,6 +209,7 @@ impl App {
         match self.prompt.as_ref()? {
             Prompt::Unsaved(_) => Some(Notice::Unsaved),
             Prompt::About => Some(Notice::About),
+            Prompt::GoToLine => Some(Notice::GoToLine),
             Prompt::Settings(field) => Some(Notice::Settings(*field)),
             Prompt::Error { message, .. } => Some(Notice::Error(message)),
         }
@@ -239,10 +254,20 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(message, Message::EditorSelectionChanged) {
+            return Task::none();
+        }
+        if let Message::EditorScroll(x, y) = message {
+            if !self.is_blocked() && self.popup.is_none() {
+                self.document_mut().scroll_to(x, y);
+            }
+            return Task::none();
+        }
         let had_dialog = self.prompt.is_some();
         let before_popup = self.popup;
         let had_animations = self.preferences.animations;
         let task = self.update_inner(message);
+        self.sync_search();
         if !self.preferences.animations {
             self.motion = Motion::default();
         } else {
@@ -326,6 +351,11 @@ impl App {
                     self.prompt = None;
                     self.begin_close(CloseTarget::Window(id))
                 }
+                Message::Search(message @ (SearchMessage::Line(_) | SearchMessage::Go))
+                    if matches!(self.prompt, Some(Prompt::GoToLine)) =>
+                {
+                    self.search_message(message)
+                }
                 Message::Confirm(choice) => self.confirm(choice),
                 Message::Command(Command::Dismiss) => self.confirm(Choice::Cancel),
                 _ => Task::none(),
@@ -334,6 +364,9 @@ impl App {
 
         match message {
             Message::Command(command) => self.command(command),
+            Message::Search(message) if self.search.visible && self.popup.is_none() => {
+                self.search_message(message)
+            }
             Message::ToggleMenu => self.toggle_menu(false),
             Message::MenuKey(key) => self.navigate_menu(key),
             Message::MenuHover(action) => {
@@ -393,7 +426,10 @@ impl App {
             | Message::DropdownSelect(..)
             | Message::SystemAppearance(_)
             | Message::AnimationFrame(_)
-            | Message::TabScrolled(_) => Task::none(),
+            | Message::TabScrolled(_)
+            | Message::Search(_)
+            | Message::EditorSelectionChanged
+            | Message::EditorScroll(..) => Task::none(),
         }
     }
 
@@ -510,6 +546,10 @@ impl App {
             Command::SelectAll => {
                 let _ = self.document_mut().perform(Action::SelectAll);
             }
+            Command::Find => return self.show_find(false),
+            Command::Replace => return self.show_find(true),
+            Command::FindNext(backward) => return self.find_step(backward),
+            Command::GoToLine => return self.show_goto(),
             Command::Wrap => self.wrap = !self.wrap,
             Command::ZoomIn => self.zoom = (self.zoom + 10).min(200),
             Command::ZoomOut => self.zoom = self.zoom.saturating_sub(10).max(50),
@@ -531,6 +571,9 @@ impl App {
             Command::About => {
                 self.prompt = Some(Prompt::About);
                 return Task::none();
+            }
+            Command::Dismiss if !menu_was_open && self.search.visible => {
+                return self.search_message(SearchMessage::Close);
             }
             Command::Dismiss if !menu_was_open => return Task::none(),
             Command::Dismiss => {}
@@ -556,7 +599,6 @@ impl App {
                     Instant::now(),
                 );
             }
-            self.document_mut().invalidate_render_cache();
             self.active = index;
         }
     }
@@ -793,7 +835,6 @@ impl App {
                     .iter()
                     .filter(|tab| !ids.contains(&tab.id))
                     .count();
-                self.document_mut().invalidate_render_cache();
                 self.tabs.retain(|tab| !ids.contains(&tab.id));
                 self.active = surviving_index.min(self.tabs.len().saturating_sub(1));
                 if self.tabs.is_empty() {
@@ -861,6 +902,9 @@ pub fn shortcut(
     if *key == Key::Named(key::Named::Escape) {
         return Some(Command::Dismiss);
     }
+    if *key == Key::Named(key::Named::F3) && !mods.control() && !mods.alt() && !mods.logo() {
+        return Some(Command::FindNext(mods.shift()));
+    }
     if !mods.control() || mods.alt() || mods.logo() {
         return None;
     }
@@ -877,6 +921,9 @@ pub fn shortcut(
         (Some('w'), false) => Some(Command::CloseTab),
         (Some('z'), false) => Some(Command::Undo),
         (Some('y'), false) | (Some('z'), true) => Some(Command::Redo),
+        (Some('f'), false) => Some(Command::Find),
+        (Some('h'), false) => Some(Command::Replace),
+        (Some('g'), false) => Some(Command::GoToLine),
         (Some('a'), false) => Some(Command::SelectAll),
         (Some('c'), false) => Some(Command::Copy),
         (Some('x'), false) => Some(Command::Cut),

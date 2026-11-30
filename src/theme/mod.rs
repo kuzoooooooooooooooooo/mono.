@@ -4,7 +4,9 @@ use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, scrollable, text_editor, toggler};
 use iced::{Background, Border, Color, Theme, color};
 
-pub const UI_LINE_HEIGHT: iced::Pixels = iced::Pixels(16.0);
+pub const UI_LINE_HEIGHT: iced::Pixels = iced::Pixels(18.0);
+pub const UI_TEXT: u32 = 13;
+pub const UI_SMALL: u32 = 12;
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
@@ -20,6 +22,11 @@ pub struct Tokens {
     pub muted: Color,
     pub accent: Color,
     pub on_accent: Color,
+    pub scroll_thumb: Color,
+    pub scroll_hover: Color,
+    pub scroll_active: Color,
+    pub search_match: Color,
+    pub search_current: Color,
     pub scrim_alpha: f32,
 }
 
@@ -36,6 +43,11 @@ const DARK: Tokens = Tokens {
     muted: color!(0x797979),
     accent: color!(0xB5BDED),
     on_accent: color!(0x080808),
+    scroll_thumb: color!(0x626268),
+    scroll_hover: color!(0x83838A),
+    scroll_active: color!(0xA0A0A8),
+    search_match: color!(0x3B3848),
+    search_current: color!(0x515B85),
     scrim_alpha: 0.62,
 };
 
@@ -52,6 +64,11 @@ const LIGHT: Tokens = Tokens {
     muted: color!(0x73737B),
     accent: color!(0x62699D),
     on_accent: Color::WHITE,
+    scroll_thumb: color!(0x9999A1),
+    scroll_hover: color!(0x76767E),
+    scroll_active: color!(0x565660),
+    search_match: color!(0xE9E2F1),
+    search_current: color!(0xC2C9EA),
     scrim_alpha: 0.30,
 };
 

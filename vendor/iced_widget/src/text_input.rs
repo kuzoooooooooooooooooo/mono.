@@ -116,6 +116,7 @@ pub struct TextInput<
     on_input: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_paste: Option<Box<dyn Fn(String) -> Message + 'a>>,
     on_submit: Option<Message>,
+    on_escape: Option<Message>,
     icon: Option<Icon<Renderer::Font>>,
     class: Theme::Class<'a>,
     last_status: Option<Status>,
@@ -147,6 +148,7 @@ where
             on_input: None,
             on_paste: None,
             on_submit: None,
+            on_escape: None,
             icon: None,
             class: Theme::default(),
             last_status: None,
@@ -193,6 +195,12 @@ where
     /// focused and the enter key is pressed.
     pub fn on_submit(mut self, message: Message) -> Self {
         self.on_submit = Some(message);
+        self
+    }
+
+    /// Publishes a message when a focused input receives Escape.
+    pub fn on_escape(mut self, message: Message) -> Self {
+        self.on_escape = Some(message);
         self
     }
 
@@ -1240,6 +1248,9 @@ where
                             state.keyboard_modifiers =
                                 keyboard::Modifiers::default();
 
+                            if let Some(message) = &self.on_escape {
+                                shell.publish(message.clone());
+                            }
                             shell.capture_event();
                         }
                         _ => {}

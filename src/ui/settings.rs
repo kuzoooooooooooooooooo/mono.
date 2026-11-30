@@ -23,7 +23,7 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
     let toggle_weight = app.motion.toggle_weight(now);
     let animate = row![
         text(if prefs.animations { "On" } else { "Off" })
-            .size(12)
+            .size(theme::UI_TEXT)
             .line_height(theme::UI_LINE_HEIGHT),
         toggler(prefs.animations)
             .size(16)
@@ -56,19 +56,23 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
         focus == Some(FontSize),
     );
 
-    let close = button(text("Close").size(12).line_height(theme::UI_LINE_HEIGHT))
-        .padding([4, 10])
-        .on_press(Message::Confirm(Choice::Cancel))
-        .style(move |scheme, status| {
-            let mut style = theme::action(scheme, false, status);
-            if focus == Some(Close) {
-                style.border.color = theme::tokens(scheme).accent;
-            }
-            style
-        });
+    let close = button(
+        text("Close")
+            .size(theme::UI_TEXT)
+            .line_height(theme::UI_LINE_HEIGHT),
+    )
+    .padding([4, 10])
+    .on_press(Message::Confirm(Choice::Cancel))
+    .style(move |scheme, status| {
+        let mut style = theme::action(scheme, false, status);
+        if focus == Some(Close) {
+            style.border.color = theme::tokens(scheme).accent;
+        }
+        style
+    });
 
     let mut content = column![
-        row![text("Settings").size(18), Space::new().width(Fill), close].align_y(Alignment::Center),
+        row![text("Settings").size(19), Space::new().width(Fill), close].align_y(Alignment::Center),
         column![
             secondary("APPEARANCE"),
             field("Theme", Some("Application color scheme"), theme_picker),
@@ -89,7 +93,8 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
     ]
     .spacing(12);
     if let Some(error) = &app.preferences_error {
-        content = content.push(text(format!("Could not store preferences. {error}")).size(12));
+        content = content
+            .push(text(format!("Could not store preferences. {error}")).size(theme::UI_TEXT));
     }
     container(content)
         .padding(16)
@@ -103,7 +108,12 @@ fn field<'a>(
     description: Option<&'a str>,
     control: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let mut labels = column![text(label).size(12).line_height(theme::UI_LINE_HEIGHT)].spacing(2);
+    let mut labels = column![
+        text(label)
+            .size(theme::UI_TEXT)
+            .line_height(theme::UI_LINE_HEIGHT)
+    ]
+    .spacing(2);
     if let Some(description) = description {
         labels = labels.push(secondary(description));
     }
@@ -114,7 +124,7 @@ fn field<'a>(
 
 fn secondary(label: &str) -> iced::widget::Text<'_> {
     text(label)
-        .size(11)
+        .size(theme::UI_SMALL)
         .line_height(theme::UI_LINE_HEIGHT)
         .style(|scheme| text::Style {
             color: Some(theme::small_secondary(scheme)),
@@ -137,10 +147,10 @@ fn select<'a, T: ToString + Copy + PartialEq + 'a>(
     })
     .on_open(Message::DropdownState(field, true))
     .on_close(Message::DropdownState(field, false))
-    .text_size(12)
+    .text_size(theme::UI_TEXT)
     .text_line_height(theme::UI_LINE_HEIGHT)
     .padding([4, 8])
-    .width(148)
+    .width(158)
     .style(move |scheme, status| {
         let mut style = theme::dropdown(scheme, status, closing);
         if focused {

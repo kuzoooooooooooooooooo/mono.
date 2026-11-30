@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, ops::Range};
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -101,6 +101,42 @@ impl Buffer {
         self.text.len() + self.endings.len()
     }
 
+    pub(super) fn replaced(
+        &self,
+        ranges: &[Range<usize>],
+        replacement: &str,
+        preferred: Ending,
+    ) -> Self {
+        let mut text = String::with_capacity(self.text.len());
+        let mut endings = Vec::with_capacity(self.endings.len());
+        let replacement_lines = newline_count(replacement.as_bytes());
+        let mut byte = 0;
+        let mut ending_index = 0;
+        for range in ranges {
+            let before = &self.text[byte..range.start];
+            let unchanged_end = ending_index + newline_count(before.as_bytes());
+            text.push_str(before);
+            endings.extend_from_slice(&self.endings[ending_index..unchanged_end]);
+
+            let matched = &self.text[range.clone()];
+            text.push_str(replacement);
+            let replaced_lines = newline_count(matched.as_bytes());
+            if matched == replacement {
+                endings.extend_from_slice(
+                    &self.endings[unchanged_end..unchanged_end + replaced_lines],
+                );
+            } else {
+                endings.extend(std::iter::repeat_n(preferred, replacement_lines));
+            }
+            ending_index = unchanged_end + replaced_lines;
+            byte = range.end;
+        }
+        text.push_str(&self.text[byte..]);
+        endings.extend_from_slice(&self.endings[ending_index..]);
+        prevent_joined_endings(&text, &mut endings);
+        Self { text, endings }
+    }
+
     pub(super) fn edited(&self, text: String, caret_byte: usize, preferred: Ending) -> Self {
         // Iced edits a contiguous range and leaves the caret at the end of the
         // replacement. Use that boundary to keep the suffix's existing line endings.
@@ -132,17 +168,21 @@ impl Buffer {
         endings.extend(std::iter::repeat_n(preferred, inserted));
         endings.extend_from_slice(&self.endings[self.endings.len() - trailing..]);
 
-        let mut previous = None;
-        for (line, ending) in text.split('\n').zip(&mut endings) {
-            // Joining a lone CR to a lone LF would encode one CRLF and
-            // collapse the intervening blank line when the file is reopened.
-            if line.is_empty() && previous == Some(Ending::Cr) && *ending == Ending::Lf {
-                *ending = Ending::CrLf;
-            }
-            previous = Some(*ending);
-        }
+        prevent_joined_endings(&text, &mut endings);
 
         Self { text, endings }
+    }
+}
+
+fn prevent_joined_endings(text: &str, endings: &mut [Ending]) {
+    let mut previous = None;
+    for (line, ending) in text.split('\n').zip(endings) {
+        // Joining a lone CR to a lone LF would encode one CRLF and
+        // collapse the intervening blank line when the file is reopened.
+        if line.is_empty() && previous == Some(Ending::Cr) && *ending == Ending::Lf {
+            *ending = Ending::CrLf;
+        }
+        previous = Some(*ending);
     }
 }
 

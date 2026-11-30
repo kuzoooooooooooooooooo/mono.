@@ -1,6 +1,6 @@
-# mono.notepad · Phase 02.3
+# mono.notepad · Phase 03
 
-Version **0.1.0-alpha.2.3** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.3** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
@@ -16,7 +16,7 @@ Version **0.1.0-alpha.2.3** targets Windows 10 and Windows 11 x64. The editor su
 
 Iced 0.14 uses Tiny Skia and Softbuffer for CPU rendering. The default WGPU feature is disabled to avoid the GPU stack on this small window. Font shaping and fallback use Cosmic Text. RFD supplies native Windows file pickers. Tempfile creates same-directory temporary files for safe replacement. The project has no telemetry, accounts, or background network requests.
 
-Direct dependencies declare MIT (Iced, RFD) or MIT/Apache-2.0 (Tempfile), and Tiny Skia uses BSD-3-Clause. The resolved Linux and Windows graphs declare permissive license options. The Windows artifact’s third-party notice file includes mandatory companion terms such as Unicode-3.0 and uses the Apache-2.0 option for `self_cell`.
+The existing Windows dependency licenses are supplemented by caseless (MIT) and unicode-normalization (MIT or Apache-2.0, with Unicode-3.0). Tiny Skia retains BSD-3-Clause. The resolved Linux and Windows graphs declare permissive license options. The Windows artifact’s third-party notice file includes mandatory companion terms such as Unicode-3.0 and uses the Apache-2.0 option for `self_cell`.
 
 ## Document behavior
 
@@ -29,7 +29,7 @@ Direct dependencies declare MIT (Iced, RFD) or MIT/Apache-2.0 (Tempfile), and Ti
 
 ## Window, menus, and tabs
 
-- A 36 px custom title bar and 24 px status bar use Iced logical coordinates. Winit handles native drag, edge and corner resize, minimize, maximize and restore. Double-click the empty title region to toggle maximize. The Windows build embeds the original document icon in the executable.
+- A 36 px custom title bar and 25 px status bar use Iced logical coordinates. Winit handles native drag, edge and corner resize, minimize, maximize and restore. Double-click the empty title region to toggle maximize. The Windows build embeds the original document icon in the executable.
 - Click the document icon or press F10 for File, Edit, View, and Help. Arrow keys, Tab and Enter navigate menus. Escape and outside clicks dismiss them. Shift+F10 opens the active tab's context menu. Ctrl+Tab and Ctrl+Shift+Tab cycle tabs.
 - Right-click a tab for Close, Close others, Close left, Close right, and Close all. Middle-click closes one tab. Copy file path and Reveal in File Explorer require an on-disk path. The Linux development build opens the containing folder through the desktop opener.
 - Close operations collect stable target IDs and present dirty-document prompts in tab order. All targeted tabs remain open until the prompts are resolved. Cancel keeps unsaved edits and restores the original selection. Successful saves remain on disk. Closing every tab creates a blank one.
@@ -45,23 +45,44 @@ Direct dependencies declare MIT (Iced, RFD) or MIT/Apache-2.0 (Tempfile), and Ti
 - Settings ends after Font size. Preference storage and version access through Help → About are unchanged.
 - Windows system appearance uses `windows-sys`, already present in the locked graph, as a direct Windows-only dependency. Upstream dependencies, the renderer, and the bundled font are otherwise unchanged.
 
-## Text rendering investigation
+## Viewport and selection
 
-- The pinned Winit enables Windows DPI awareness by default and attempts Per-Monitor V2 first, with fallbacks for older Windows APIs. Iced layout uses logical pixels and passes the current scale to Tiny Skia. The renderer asks Cosmic Text for glyphs at physical size. It rounds the line baseline contribution and applies physical pixel placement. Cosmic Text retains horizontal subpixel bins and uses Swash hinting with this font configuration. Bundled Figtree has TrueType hinting tables. No application code rescales a bitmap of the dialog.
-- Default 1.3× line height can create fractional logical heights in small text. Some fractional physical positions remain at mixed display scales even with a whole logical line height. The compact Settings and menu changes use explicit 16 px lines and higher secondary text contrast in Dark. Other text sizes, font selection, hinting, and antialiasing remain as before.
-- The screenshot indicates small low-contrast descriptions as a useful comparison point. It does not establish Windows display scale, DPI compatibility overrides, or whether the image was resampled. A native Windows capture at each scale is needed to confirm the cause and effect. See the [Windows smoke checklist](tests/windows-smoke.md).
+The Iced TextEditor uses the native Cosmic Text buffer for both axes. Scrollbar travel maps to the scrollable area and the thumb reflects the viewport portion, subject to a 24 px minimum. A widget reserves a stable 14 px gutter and delegates text, focus, keyboard movement, and IME to the existing TextEditor. Wheel, track paging, thumb dragging, Page Up and Down, Ctrl+Home and Ctrl+End, and caret movement act on that viewport. Offsets remain with each tab and clamp after changes to layout. Shift+wheel pans unwrapped text horizontally. Word wrap clears the horizontal offset.
+
+The geometry index uses actual laid-out visual rows and widths for visited lines. Small documents are measured completely. For larger documents, unvisited lines contribute an estimate until Cosmic Text lays them out. A thumb can adjust as previously unmeasured lines come into view. The app avoids shaping all of a large file to compute its initial scrollbar. A 7 px thumb, neutral tones, and immediate hover and drag states keep scrollbar input direct. The thumb has no timed color transition.
+
+Phase 02.3 built selection rectangles from the anchor across the full selected span, repeated layout work during drag, and copied the cursor line for status display. Text primitives also reported editor-wide damage when selection-only updates replaced the renderer's weak reference. Phase 03 draws the visible selection and visible search matches, keeps text damage stable when glyphs and viewport are unchanged, clips glyph work to Tiny Skia's paint region, and skips redundant drag updates when the native caret and viewport remain unchanged. Long status columns use a nearby byte checkpoint for scalar counts. Holding the pointer beyond the editor scrolls the native viewport on demand until reentry, release, focus loss, or the document edge. Selection leaves text revisions, document statistics, search results, and history intact.
+
+Iced attempts per-monitor Windows DPI awareness and rasterizes at the physical scale. The UI retains Figtree Regular and uses 13 logical px for regular labels, 12 for secondary and menu labels, and 19 for headings. The original Windows screenshot did not establish the cause of text softness. The Windows smoke checklist describes native-size capture at four display scales.
+
+## Find, Replace, and Go to Line
+
+- Ctrl+F focuses the inline Find field and selects its existing query. A short, single-line editor selection can seed a newly opened panel. Ctrl+H opens with Replace expanded. F3 and Shift+F3 step through matches and wrap. Enter in Find advances. Escape follows the menu, dialog, and Find dismissal order.
+- Literal search uses the active tab. Query and option changes update results. The tab ID and text revision invalidate stale offsets. A case-folded copy is reused between queries for the current revision and released on tab change or closing Find. Search highlights only the visible portion of the document. The current match uses a distinct fill and can pan vertically and horizontally without moving the editor caret.
+- Case-insensitive search uses Unicode default full case folding. It maps expansions such as `ß` to ranges in the original UTF-8 and accepts only complete source scalars. It uses locale-independent rules, so Turkish locale-specific folding and canonical normalization are outside scope. Whole word requires a boundary at each edge using Unicode identifier-continuation characters, which include combining marks and underscores. It has no locale-specific segmentation or regular expressions.
+- Replace uses the current match, and Replace all uses a stable set of nonoverlapping matches from the same revision. Both support an empty replacement and preserve the BOM and the line endings of unaffected text. Replace all is one undo step. Changes stay in the editor until explicitly saved.
+- Ctrl+G opens Go to Line. It accepts positive logical lines, including line 1 in an empty document and the last empty line after a trailing newline. Successful navigation places the caret at the start of the line, reveals it, and focuses the editor.
 
 ## Performance and alpha limits
 
-Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer, save baseline, and bounded snapshots and scans text on edits, which can slow down large documents. Unwrapped lines have a horizontal scrollbar with estimated content width. Keyboard movement does not automatically pan the horizontal viewport.
+Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer, save baseline, and bounded snapshots and scans text on edits. Initial search, Replace all, and first shaping of an extremely long line can take longer on large documents. Iced retains layout for visited lines. Linux measurements give development comparisons only.
 
 Custom caption controls use Iced widgets. The native Windows 11 Snap Layouts flyout on maximize-button hover and native screen-reader exposure for the custom controls are unavailable. Iced/Winit delegate normal movement and resizing to the OS. Windows edge Snap, keyboard Snap shortcuts, mixed-DPI monitor transitions, and taskbar work-area behavior require Windows desktop verification. Builds are unsigned, and this phase has no installer, crash recovery, autosave, session restoration, or live reload for external edits.
 
-A paired Linux X11 release sample used the same cloud host, a focused window with three blank tabs, animations enabled, and eight seconds of idle after settling. Phase 02.2 measured 6,614,416 executable bytes, 13,036 KiB RSS, and 90 ms process CPU time. Phase 02.3 measured 6,620,968 bytes, 12,952 KiB RSS, and 80 ms process CPU time. These are single samples. Windows performance and cold startup were not measured.
+A Linux x86-64 release microbenchmark measured 200 pointer drags that each changed the caret, plus separate layout, selection geometry, and status-column calls at 900 × 500 logical px and a 15 px editor font. The many-line wrapped cases extended a selection anchored near the start while the viewport was near the end. Numbers are per-call means in microseconds and exclude window composition and first shaping.
+
+| Input | Phase 02.3 action / layout / selection / status | Phase 03 action / layout / selection / status |
+| --- | ---: | ---: |
+| 4,200 bytes, 40 lines | 0.30 / 0.43 / 0.23 / 0.04 | 0.81 / 0.04 / 1.65 / 0.03 |
+| 1,020,500 bytes, 6,500 lines | 2.41 / 6.51 / 822.43 / 0.56 | 0.31 / 0.04 / 2.19 / 0.03 |
+| 10,205,000 bytes, 65,000 lines | 92.09 / 55.10 / 7,973.46 / 0.81 | 0.31 / 0.04 / 3.85 / 0.04 |
+| 494,000 bytes, one unwrapped line | 1.25 / 0.79 / 0.43 / 522.58 | 0.90 / 0.04 / 0.34 / 0.09 |
+
+In the paired release runs, the approximately 10 MB selection generated over 129,000 rectangles in Phase 02.3 and at most nine in Phase 03. These timings isolate CPU work in the editor. A separate eight-second Linux X11 idle sample with three blank tabs measured 6,620,968 executable bytes, 12,976 KiB RSS, and 80 ms of process CPU for Phase 02.3, and 6,819,448 bytes, 13,016 KiB RSS, and 140 ms for Phase 03. Each idle measurement is one sample from the same host. Cold startup and manual Windows desktop performance remain unmeasured.
 
 ## Roadmap
 
-Measure startup, idle consumption, and executable size on Windows. Improve large-document history and no-wrap navigation. Evaluate search, remembered preferences, and full Linux support after the Windows foundation is validated.
+Measure startup, idle consumption, and executable size on Windows. Improve large-document history and refine unmeasured scroll distances. Evaluate full Linux support after the Windows foundation is validated.
 
 
 ### Stable Windows file associations

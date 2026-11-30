@@ -372,7 +372,7 @@ where
         let option_text = Text {
             content: "",
             bounds: Size::new(
-                f32::INFINITY,
+                std::primitive::f32::INFINITY,
                 self.text_line_height.to_absolute(text_size).into(),
             ),
             size: text_size,

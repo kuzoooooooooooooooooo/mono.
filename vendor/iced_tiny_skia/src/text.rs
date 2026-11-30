@@ -60,6 +60,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -71,6 +72,7 @@ impl Pipeline {
         pixels: &mut tiny_skia::PixmapMut<'_>,
         clip_mask: Option<&tiny_skia::Mask>,
         transformation: Transformation,
+        clip_bounds: Rectangle,
     ) {
         let Some(editor) = editor.upgrade() else {
             return;
@@ -82,11 +84,15 @@ impl Pipeline {
             font_system.raw(),
             &mut self.glyph_cache,
             editor.buffer(),
-            position,
+            Point::new(
+                position.x - editor.buffer().scroll().horizontal,
+                position.y,
+            ),
             color,
             pixels,
             clip_mask,
             transformation,
+            Some(clip_bounds),
         );
     }
 
@@ -148,6 +154,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -171,6 +178,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -189,13 +197,35 @@ fn draw(
     pixels: &mut tiny_skia::PixmapMut<'_>,
     clip_mask: Option<&tiny_skia::Mask>,
     transformation: Transformation,
+    clip: Option<Rectangle>,
 ) {
     let position = position * transformation;
 
     let mut swash = cosmic_text::SwashCache::new();
+    let scale = transformation.scale_factor();
+    let margin = buffer.metrics().font_size * 2.0;
+    let clip = clip.map(|clip| {
+        (
+            (clip.x - position.x) / scale - margin,
+            (clip.y - position.y) / scale - margin,
+            (clip.x + clip.width - position.x) / scale + margin,
+            (clip.y + clip.height - position.y) / scale + margin,
+        )
+    });
 
     for run in buffer.layout_runs() {
-        for glyph in run.glyphs {
+        let glyphs = if let Some((left, top, right, bottom)) = clip {
+            if run.line_top > bottom {
+                break;
+            }
+            if run.line_top + run.line_height < top {
+                continue;
+            }
+            editor::visible_glyphs(&run, left, right)
+        } else {
+            run.glyphs
+        };
+        for glyph in glyphs {
             let physical_glyph = glyph.physical(
                 (position.x, position.y),
                 transformation.scale_factor(),

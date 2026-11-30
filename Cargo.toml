@@ -1,12 +1,16 @@
 [package]
 name = "mono-notepad"
-version = "0.1.0-alpha.2.3"
+version = "0.1.0-alpha.3"
 edition = "2024"
 publish = false
-description = "mono.notepad — Just you and your words."
+description = "mono.notepad — native text editor"
 
 [dependencies]
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "advanced", "thread-pool", "advanced-shaping", "x11", "wayland"] }
+caseless = "0.2.2"
+iced_graphics = "0.14"
+memchr = "2"
+unicode-ident = "1"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 tempfile = "3"
 
@@ -21,3 +25,8 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[patch.crates-io]
+iced_graphics = { path = "vendor/iced_graphics" }
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+iced_widget = { path = "vendor/iced_widget" }

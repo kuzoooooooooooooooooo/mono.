@@ -134,12 +134,6 @@ pub fn categories() -> [MenuItem; 4] {
 impl App {
     pub fn commands(&self, category: Category) -> Vec<MenuItem> {
         let document = self.document();
-        let selection = || {
-            document
-                .content()
-                .selection()
-                .is_some_and(|text| !text.is_empty())
-        };
         let item = |label, shortcut, command, enabled| {
             MenuItem::new(label, shortcut, MenuAction::Command(command), enabled)
         };
@@ -154,7 +148,7 @@ impl App {
                 item("Close window", "Alt+F4", Command::CloseWindow, true),
             ],
             Category::Edit => {
-                let has_selection = selection();
+                let has_selection = document.has_selection();
                 vec![
                     item("Undo", "Ctrl+Z", Command::Undo, document.can_undo()),
                     item("Redo", "Ctrl+Y", Command::Redo, document.can_redo()),
@@ -162,6 +156,25 @@ impl App {
                     item("Copy", "Ctrl+C", Command::Copy, has_selection),
                     item("Paste", "Ctrl+V", Command::Paste, true),
                     item("Select all", "Ctrl+A", Command::SelectAll, true),
+                    {
+                        let mut find = item("Find…", "Ctrl+F", Command::Find, true);
+                        find.separator_before = true;
+                        find
+                    },
+                    item(
+                        "Find next",
+                        "F3",
+                        Command::FindNext(false),
+                        self.search.results.current.is_some(),
+                    ),
+                    item(
+                        "Find previous",
+                        "Shift+F3",
+                        Command::FindNext(true),
+                        self.search.results.current.is_some(),
+                    ),
+                    item("Replace…", "Ctrl+H", Command::Replace, true),
+                    item("Go to line…", "Ctrl+G", Command::GoToLine, true),
                 ]
             }
             Category::View => vec![

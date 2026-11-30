@@ -4,14 +4,19 @@ use crate::core::text::editor::{
 };
 use crate::core::text::highlighter::{self, Highlighter};
 use crate::core::text::{LineHeight, Wrapping};
-use crate::core::{Font, Pixels, Point, Rectangle, Size};
+use crate::core::{Font, Pixels, Point, Rectangle, Size, Vector};
 use crate::text;
 
 use cosmic_text::Edit as _;
 
 use std::borrow::Cow;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+mod viewport;
 use std::fmt;
 use std::sync::{self, Arc, RwLock};
+use viewport::Extents;
 
 /// A multi-line text editor.
 #[derive(Debug, PartialEq)]
@@ -24,6 +29,11 @@ struct Internal {
     bounds: Size,
     topmost_line_changed: Option<usize>,
     version: text::Version,
+    needs_shape: bool,
+    pending_reveal: Option<Position>,
+    extents: Extents,
+    render_id: Arc<()>,
+    render_revision: u64,
 }
 
 impl Editor {
@@ -48,7 +58,175 @@ impl Editor {
         Weak {
             raw: Arc::downgrade(editor),
             bounds: editor.bounds,
+            render_id: Arc::downgrade(&editor.render_id),
+            render_revision: editor.render_revision,
         }
+    }
+
+    /// Current geometry in logical pixels, including provisionally measured content.
+    pub fn viewport(&self) -> Viewport {
+        let internal = self.internal();
+        let buffer = self.buffer();
+        let line_height = buffer.metrics().line_height;
+        let (width, height) = internal.extents.size(line_height);
+        Viewport {
+            size: internal.bounds,
+            content: Size::new(width, height),
+            offset: Point::new(
+                buffer.scroll().horizontal,
+                internal.extents.offset(buffer.scroll(), line_height),
+            ),
+            line_height,
+        }
+    }
+
+    /// Scroll without moving the caret or changing the selection.
+    pub fn scroll_to(&mut self, horizontal: f32, vertical: f32) {
+        let view = self.viewport();
+        let horizontal = horizontal
+            .clamp(0.0, (view.content.width - view.size.width).max(0.0));
+        let vertical = vertical
+            .clamp(0.0, (view.content.height - view.size.height).max(0.0));
+        if view.offset == Point::new(horizontal, vertical)
+            || view.size.height <= 0.0
+        {
+            return;
+        }
+        let mut fonts = text::font_system().write().expect("Write font system");
+        self.with_internal_mut(|internal| {
+            let buffer = buffer_mut_from_editor(&mut internal.editor);
+            let mut scroll = buffer.scroll();
+            if view.offset.y != vertical {
+                let (line, offset) =
+                    internal.extents.locate(vertical, view.line_height);
+                (scroll.line, scroll.vertical) = (line, offset);
+            }
+            scroll.horizontal = horizontal;
+            buffer.set_scroll(scroll);
+            if view.offset.y != vertical {
+                buffer.shape_until_scroll(fonts.raw(), false);
+                internal.extents.observe_visible(buffer);
+                let (width, _) = internal.extents.size(view.line_height);
+                let mut scroll = buffer.scroll();
+                scroll.horizontal =
+                    scroll.horizontal.min((width - view.size.width).max(0.0));
+                buffer.set_scroll(scroll);
+            }
+        });
+    }
+
+    /// Return the real bounds of normal, word, or line selection.
+    pub fn selection_bounds(&self) -> Option<(Position, Position)> {
+        let position = |cursor: cosmic_text::Cursor| Position {
+            line: cursor.line,
+            column: cursor.index,
+        };
+        self.internal()
+            .editor
+            .selection_bounds()
+            .map(|(start, end)| (position(start), position(end)))
+    }
+
+    /// Bring the given position into view on the next layout.
+    pub fn request_reveal(&mut self, position: Position) {
+        self.with_internal_mut(|internal| {
+            internal.pending_reveal = Some(position)
+        });
+    }
+
+    /// Bring a document position into view without moving the editing cursor.
+    pub fn reveal(&mut self, position: Position) {
+        let view = self.viewport();
+        if view.size.height <= 0.0 {
+            self.with_internal_mut(|internal| {
+                internal.pending_reveal = Some(position)
+            });
+            return;
+        }
+        let mut fonts = text::font_system().write().expect("Write font system");
+        self.with_internal_mut(|internal| {
+            internal.pending_reveal = None;
+            let buffer = buffer_mut_from_editor(&mut internal.editor);
+            let mut scroll = buffer.scroll();
+            if position.line.abs_diff(scroll.line)
+                > (view.size.height / view.line_height) as usize + 1
+            {
+                scroll.line = position.line;
+                scroll.vertical = 0.0;
+                buffer.set_scroll(scroll);
+            }
+            let cursor = cosmic_text::Cursor::new_with_affinity(
+                position.line,
+                position.column,
+                if position.column == 0 {
+                    cosmic_text::Affinity::After
+                } else {
+                    cosmic_text::Affinity::Before
+                },
+            );
+            buffer.shape_until_cursor(fonts.raw(), cursor, false);
+            internal.extents.observe_visible(buffer);
+            let (width, _) = internal.extents.size(view.line_height);
+            let mut scroll = buffer.scroll();
+            scroll.horizontal = scroll
+                .horizontal
+                .clamp(0.0, (width - view.size.width).max(0.0));
+            buffer.set_scroll(scroll);
+        });
+    }
+
+    /// Extend a pointer selection. Returns whether the caret, range or viewport changed.
+    pub fn drag(&mut self, position: Point, scroll_by: Vector) -> bool {
+        let before = self.buffer().scroll();
+        if scroll_by != Vector::ZERO {
+            let view = self.viewport();
+            self.scroll_to(
+                view.offset.x + scroll_by.x,
+                view.offset.y + scroll_by.y,
+            );
+        }
+        let changed_scroll = before != self.buffer().scroll();
+        let Some(cursor) = self.hit(position) else {
+            return changed_scroll;
+        };
+        let editor = &self.internal().editor;
+        if cursor == editor.cursor() {
+            return changed_scroll;
+        }
+        let anchor = match editor.selection() {
+            cosmic_text::Selection::None => editor.cursor(),
+            cosmic_text::Selection::Normal(cursor)
+            | cosmic_text::Selection::Line(cursor)
+            | cosmic_text::Selection::Word(cursor) => cursor,
+        };
+        self.with_internal_mut(|internal| {
+            let editor = &mut internal.editor;
+            editor.set_cursor(cursor);
+            editor.set_selection(
+                if (anchor.line, anchor.index) == (cursor.line, cursor.index) {
+                    cosmic_text::Selection::None
+                } else {
+                    cosmic_text::Selection::Normal(anchor)
+                },
+            );
+        });
+        true
+    }
+
+    fn hit(&self, position: Point) -> Option<cosmic_text::Cursor> {
+        let buffer = self.buffer();
+        let bounds = self.internal().bounds;
+        let y = position.y.clamp(0.0, (bounds.height - 0.1).max(0.0));
+        let x =
+            position.x.clamp(0.0, bounds.width) + buffer.scroll().horizontal;
+        let mut last = None;
+        for run in buffer.layout_runs() {
+            if y < run.line_top + run.line_height {
+                return Some(hit_run(&run, x));
+            }
+            last = Some(run);
+        }
+        last.map(|run| hit_run(&run, x))
     }
 
     fn internal(&self) -> &Arc<Internal> {
@@ -68,14 +246,24 @@ impl Editor {
         let mut internal = Arc::try_unwrap(editor)
             .expect("Editor cannot have multiple strong references");
 
-        // Clear cursor cache
-        let _ = internal
-            .selection
-            .write()
-            .expect("Write to cursor cache")
-            .take();
-
+        let old_cursor = internal.editor.cursor();
+        let old_selection = internal.editor.selection();
+        let old_scroll = buffer_from_editor(&internal.editor).scroll();
+        let old_revision = internal.render_revision;
         let result = f(&mut internal);
+        if old_scroll != buffer_from_editor(&internal.editor).scroll() {
+            internal.render_revision = internal.render_revision.wrapping_add(1);
+        }
+        if old_cursor != internal.editor.cursor()
+            || old_selection != internal.editor.selection()
+            || old_revision != internal.render_revision
+        {
+            let _ = internal
+                .selection
+                .get_mut()
+                .expect("Write to cursor cache")
+                .take();
+        }
 
         self.0 = Some(Arc::new(internal));
 
@@ -92,20 +280,37 @@ impl editor::Editor for Editor {
             line_height: 1.0,
         });
 
-        let mut font_system =
-            text::font_system().write().expect("Write font system");
-
-        buffer.set_text(
-            font_system.raw(),
-            text,
-            &cosmic_text::Attrs::new(),
-            cosmic_text::Shaping::Advanced,
-            None,
+        // Buffer::set_text eagerly lays out every line when no viewport exists.
+        // Populate the same logical lines and defer shaping to TextEditor layout.
+        let attrs = cosmic_text::Attrs::new();
+        let make_line = |text: &str, ending| {
+            cosmic_text::BufferLine::new(
+                text,
+                ending,
+                cosmic_text::AttrsList::new(&attrs),
+                cosmic_text::Shaping::Advanced,
+            )
+        };
+        buffer.lines.extend(
+            cosmic_text::LineIter::new(text)
+                .map(|(range, ending)| make_line(&text[range], ending)),
         );
-
+        if buffer
+            .lines
+            .last()
+            .is_none_or(|line| line.ending() != cosmic_text::LineEnding::None)
+        {
+            buffer
+                .lines
+                .push(make_line("", cosmic_text::LineEnding::None));
+        }
+        let version = text::font_system()
+            .read()
+            .expect("Read font system")
+            .version();
         Editor(Some(Arc::new(Internal {
             editor: cosmic_text::Editor::new(buffer),
-            version: font_system.version(),
+            version,
             ..Default::default()
         })))
     }
@@ -145,128 +350,49 @@ impl editor::Editor for Editor {
             return cursor.clone();
         }
 
-        let cursor = internal.editor.cursor();
+        let caret = internal.editor.cursor();
         let buffer = buffer_from_editor(&internal.editor);
+        let horizontal = buffer.scroll().horizontal;
 
-        let cursor = match internal.editor.selection_bounds() {
-            Some((start, end)) => {
-                let line_height = buffer.metrics().line_height;
-                let selected_lines = end.line - start.line + 1;
-
-                let visual_lines_offset =
-                    visual_lines_offset(start.line, buffer);
-
-                let regions = buffer
-                    .lines
-                    .iter()
-                    .skip(start.line)
-                    .take(selected_lines)
-                    .enumerate()
-                    .flat_map(|(i, line)| {
-                        highlight_line(
-                            line,
-                            if i == 0 { start.index } else { 0 },
-                            if i == selected_lines - 1 {
-                                end.index
-                            } else {
-                                line.text().len()
-                            },
-                        )
-                    })
-                    .enumerate()
-                    .filter_map(|(visual_line, (x, width))| {
-                        if width > 0.0 {
-                            Some(Rectangle {
-                                x,
-                                width,
-                                y: (visual_line as i32 + visual_lines_offset)
-                                    as f32
-                                    * line_height
-                                    - buffer.scroll().vertical,
-                                height: line_height,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-
+        let cursor =
+            if let Some((start, end)) = internal.editor.selection_bounds() {
+                let mut regions = Vec::new();
+                for run in buffer.layout_runs() {
+                    if !(start.line..=end.line).contains(&run.line_i) {
+                        continue;
+                    }
+                    let from = if run.line_i == start.line {
+                        start.index
+                    } else {
+                        0
+                    };
+                    let to = if run.line_i == end.line {
+                        end.index
+                    } else {
+                        run.text.len()
+                    };
+                    visit_range(
+                        &run,
+                        horizontal,
+                        internal.bounds.width,
+                        from..to,
+                        |region| {
+                            regions.push(region);
+                        },
+                    );
+                }
                 Selection::Range(regions)
-            }
-            _ => {
-                let line_height = buffer.metrics().line_height;
-
-                let visual_lines_offset =
-                    visual_lines_offset(cursor.line, buffer);
-
-                let line = buffer
-                    .lines
-                    .get(cursor.line)
-                    .expect("Cursor line should be present");
-
-                let layout =
-                    line.layout_opt().expect("Line layout should be cached");
-
-                let mut lines = layout.iter().enumerate();
-
-                let (visual_line, offset) = lines
-                    .find_map(|(i, line)| {
-                        let start = line
-                            .glyphs
-                            .first()
-                            .map(|glyph| glyph.start)
-                            .unwrap_or(0);
-                        let end = line
-                            .glyphs
-                            .last()
-                            .map(|glyph| glyph.end)
-                            .unwrap_or(0);
-
-                        let is_cursor_before_start = start > cursor.index;
-
-                        let is_cursor_before_end = match cursor.affinity {
-                            cosmic_text::Affinity::Before => {
-                                cursor.index <= end
-                            }
-                            cosmic_text::Affinity::After => cursor.index < end,
-                        };
-
-                        if is_cursor_before_start {
-                            // Sometimes, the glyph we are looking for is right
-                            // between lines. This can happen when a line wraps
-                            // on a space.
-                            // In that case, we can assume the cursor is at the
-                            // end of the previous line.
-                            // i is guaranteed to be > 0 because `start` is always
-                            // 0 for the first line, so there is no way for the
-                            // cursor to be before it.
-                            Some((i - 1, layout[i - 1].w))
-                        } else if is_cursor_before_end {
-                            let offset = line
-                                .glyphs
-                                .iter()
-                                .take_while(|glyph| cursor.index > glyph.start)
-                                .map(|glyph| glyph.w)
-                                .sum();
-
-                            Some((i, offset))
-                        } else {
-                            None
-                        }
+            } else {
+                let position = buffer
+                    .layout_runs()
+                    .filter(|run| run.line_i == caret.line)
+                    .find_map(|run| {
+                        caret_x(&run, caret, horizontal, internal.bounds.width)
+                            .map(|x| Point::new(x - horizontal, run.line_top))
                     })
-                    .unwrap_or((
-                        layout.len().saturating_sub(1),
-                        layout.last().map(|line| line.w).unwrap_or(0.0),
-                    ));
-
-                Selection::Caret(Point::new(
-                    offset,
-                    (visual_lines_offset + visual_line as i32) as f32
-                        * line_height
-                        - buffer.scroll().vertical,
-                ))
-            }
-        };
+                    .unwrap_or(Point::new(-1.0, -buffer.metrics().line_height));
+                Selection::Caret(position)
+            };
 
         *internal.selection.write().expect("Write to cursor cache") =
             Some(cursor.clone());
@@ -303,11 +429,45 @@ impl editor::Editor for Editor {
     }
 
     fn perform(&mut self, action: Action) {
+        match action {
+            Action::Click(position) => {
+                if let Some(cursor) = self.hit(position) {
+                    self.with_internal_mut(|internal| {
+                        internal
+                            .editor
+                            .set_selection(cosmic_text::Selection::None);
+                        internal.editor.set_cursor(cursor);
+                    });
+                }
+                return;
+            }
+            Action::Drag(position) => {
+                let _ = self.drag(position, Vector::ZERO);
+                return;
+            }
+            Action::Scroll { lines } if self.internal().bounds.height > 0.0 => {
+                let view = self.viewport();
+                self.scroll_to(
+                    view.offset.x,
+                    view.offset.y + lines as f32 * view.line_height,
+                );
+                return;
+            }
+            _ => {}
+        }
         let mut font_system =
             text::font_system().write().expect("Write font system");
 
         self.with_internal_mut(|internal| {
             let editor = &mut internal.editor;
+            // Before the first layout, keyboard-only callers can still move within the current line.
+            if internal.bounds.height <= 0.0
+                && matches!(action, Action::Move(_) | Action::Select(_))
+            {
+                let line = editor.cursor().line;
+                let _ = buffer_mut_from_editor(editor)
+                    .line_layout(font_system.raw(), line);
+            }
 
             match action {
                 // Motion events
@@ -406,6 +566,8 @@ impl editor::Editor for Editor {
 
                 // Editing events
                 Action::Edit(edit) => {
+                    internal.render_revision =
+                        internal.render_revision.wrapping_add(1);
                     let topmost_line_before_edit = editor
                         .selection_bounds()
                         .map(|(start, _)| start)
@@ -465,50 +627,16 @@ impl editor::Editor for Editor {
                     );
                 }
 
-                // Mouse events
-                Action::Click(position) => {
-                    editor.action(
-                        font_system.raw(),
-                        cosmic_text::Action::Click {
-                            x: position.x as i32,
-                            y: position.y as i32,
-                        },
-                    );
-                }
-                Action::Drag(position) => {
-                    editor.action(
-                        font_system.raw(),
-                        cosmic_text::Action::Drag {
-                            x: position.x as i32,
-                            y: position.y as i32,
-                        },
-                    );
-
-                    // Deselect if selection matches cursor position
-                    if let Some((start, end)) = editor.selection_bounds()
-                        && start.line == end.line
-                        && start.index == end.index
-                    {
-                        editor.set_selection(cosmic_text::Selection::None);
-                    }
-                }
-                Action::Scroll { lines } => {
-                    editor.action(
-                        font_system.raw(),
-                        cosmic_text::Action::Scroll {
-                            pixels: lines as f32
-                                * buffer_from_editor(editor)
-                                    .metrics()
-                                    .line_height,
-                        },
-                    );
-                }
+                Action::Click(_) | Action::Drag(_) | Action::Scroll { .. } => {}
             }
+            internal.needs_shape = true;
         });
     }
 
     fn move_to(&mut self, cursor: Cursor) {
         self.with_internal_mut(|internal| {
+            internal.needs_shape = true;
+            internal.editor.set_selection(cosmic_text::Selection::None);
             // TODO: Expose `Affinity`
             internal.editor.set_cursor(cosmic_text::Cursor {
                 line: cursor.position.line,
@@ -552,83 +680,107 @@ impl editor::Editor for Editor {
         new_wrapping: Wrapping,
         new_highlighter: &mut impl Highlighter,
     ) {
+        let known = self.internal();
+        let metrics = self.buffer().metrics();
+        let new_line_height = new_line_height.to_absolute(new_size);
+        let new_wrap = text::to_wrap(new_wrapping);
+        let font_version = text::font_system()
+            .read()
+            .expect("Read font system")
+            .version();
+        let font_changed =
+            known.font != new_font || known.version != font_version;
+        let size_changed = new_size.0 != metrics.font_size
+            || new_line_height.0 != metrics.line_height;
+        let wrap_changed = new_wrap != self.buffer().wrap();
+        let bounds_changed = new_bounds != known.bounds;
+        let extents_changed = known.extents.is_empty()
+            || known.topmost_line_changed.is_some()
+            || font_changed
+            || size_changed
+            || wrap_changed
+            || (new_wrap != cosmic_text::Wrap::None
+                && known.bounds.width != new_bounds.width);
+        if !known.needs_shape
+            && !bounds_changed
+            && !extents_changed
+            && known.pending_reveal.is_none()
+        {
+            return;
+        }
+
         self.with_internal_mut(|internal| {
-            let mut font_system =
+            let mut fonts =
                 text::font_system().write().expect("Write font system");
-
             let buffer = buffer_mut_from_editor(&mut internal.editor);
-
-            if font_system.version() != internal.version {
-                log::trace!("Updating `FontSystem` of `Editor`...");
-
-                for line in buffer.lines.iter_mut() {
+            if font_changed {
+                for line in &mut buffer.lines {
                     line.reset();
-                }
-
-                internal.version = font_system.version();
-                internal.topmost_line_changed = Some(0);
-            }
-
-            if new_font != internal.font {
-                log::trace!("Updating font of `Editor`...");
-
-                for line in buffer.lines.iter_mut() {
                     let _ = line.set_attrs_list(cosmic_text::AttrsList::new(
                         &text::to_attributes(new_font),
                     ));
                 }
-
+                internal.version = fonts.version();
                 internal.font = new_font;
                 internal.topmost_line_changed = Some(0);
             }
-
-            let metrics = buffer.metrics();
-            let new_line_height = new_line_height.to_absolute(new_size);
-
-            if new_size.0 != metrics.font_size
-                || new_line_height.0 != metrics.line_height
-            {
-                log::trace!("Updating `Metrics` of `Editor`...");
-
-                buffer.set_metrics(
-                    font_system.raw(),
+            if bounds_changed || size_changed {
+                buffer.set_metrics_and_size(
+                    fonts.raw(),
                     cosmic_text::Metrics::new(new_size.0, new_line_height.0),
-                );
-            }
-
-            let new_wrap = text::to_wrap(new_wrapping);
-
-            if new_wrap != buffer.wrap() {
-                log::trace!("Updating `Wrap` strategy of `Editor`...");
-
-                buffer.set_wrap(font_system.raw(), new_wrap);
-            }
-
-            if new_bounds != internal.bounds {
-                log::trace!("Updating size of `Editor`...");
-
-                buffer.set_size(
-                    font_system.raw(),
                     Some(new_bounds.width),
                     Some(new_bounds.height),
                 );
-
                 internal.bounds = new_bounds;
             }
-
-            if let Some(topmost_line_changed) =
-                internal.topmost_line_changed.take()
-            {
-                log::trace!(
-                    "Notifying highlighter of line \
-                    change: {topmost_line_changed}"
-                );
-
-                new_highlighter.change_line(topmost_line_changed);
+            if wrap_changed {
+                buffer.set_wrap(fonts.raw(), new_wrap);
             }
 
-            internal.editor.shape_as_needed(font_system.raw(), false);
+            if let Some(line) = internal.topmost_line_changed.take() {
+                new_highlighter.change_line(line);
+            }
+
+            if internal.needs_shape {
+                let scroll = buffer.scroll();
+                let caret_line = internal.editor.cursor().line;
+                let visible =
+                    (new_bounds.height / new_line_height.0).ceil() as usize + 1;
+                // Avoid shaping every line between distant jumps such as Find and Ctrl+End.
+                if caret_line.abs_diff(scroll.line) > visible {
+                    let buffer = buffer_mut_from_editor(&mut internal.editor);
+                    buffer.set_scroll(cosmic_text::Scroll {
+                        line: caret_line,
+                        vertical: 0.0,
+                        horizontal: scroll.horizontal,
+                    });
+                }
+                internal.editor.shape_as_needed(fonts.raw(), false);
+                internal.needs_shape = false;
+            } else if bounds_changed || extents_changed {
+                buffer.shape_until_scroll(fonts.raw(), false);
+            }
+            let buffer = buffer_mut_from_editor(&mut internal.editor);
+            if extents_changed {
+                internal.extents.reset(buffer, fonts.raw());
+            }
+            internal.extents.observe_visible(buffer);
+            let (width, _) = internal.extents.size(new_line_height.0);
+            let mut scroll = buffer.scroll();
+            scroll.horizontal = scroll
+                .horizontal
+                .clamp(0.0, (width - new_bounds.width).max(0.0));
+            buffer.set_scroll(scroll);
+            if font_changed || size_changed || bounds_changed || wrap_changed {
+                internal.render_revision =
+                    internal.render_revision.wrapping_add(1);
+            }
         });
+        if new_bounds.height > 0.0
+            && let Some(position) = self.internal().pending_reveal
+        {
+            self.reveal(position);
+        }
     }
 
     fn highlight<H: Highlighter>(
@@ -640,6 +792,10 @@ impl editor::Editor for Editor {
         let internal = self.internal();
         let buffer = buffer_from_editor(&internal.editor);
 
+        let current_line = highlighter.current_line();
+        if current_line == usize::MAX {
+            return;
+        }
         let scroll = buffer.scroll();
         let mut window = (internal.bounds.height / buffer.metrics().line_height)
             .ceil() as i32;
@@ -662,8 +818,6 @@ impl editor::Editor for Editor {
                 }
             })
             .unwrap_or(buffer.lines.len().saturating_sub(1));
-
-        let current_line = highlighter.current_line();
 
         if current_line > last_visible_line {
             return;
@@ -707,6 +861,7 @@ impl editor::Editor for Editor {
         }
 
         internal.editor.shape_as_needed(font_system.raw(), false);
+        internal.render_revision = internal.render_revision.wrapping_add(1);
 
         self.0 = Some(Arc::new(internal));
     }
@@ -741,6 +896,11 @@ impl Default for Internal {
             bounds: Size::ZERO,
             topmost_line_changed: None,
             version: text::Version::default(),
+            needs_shape: false,
+            pending_reveal: None,
+            extents: Extents::default(),
+            render_id: Arc::new(()),
+            render_revision: 0,
         }
     }
 }
@@ -760,6 +920,8 @@ pub struct Weak {
     raw: sync::Weak<Internal>,
     /// The bounds of the [`Editor`].
     pub bounds: Size,
+    render_id: sync::Weak<()>,
+    render_revision: u64,
 }
 
 impl Weak {
@@ -771,73 +933,163 @@ impl Weak {
 
 impl PartialEq for Weak {
     fn eq(&self, other: &Self) -> bool {
-        match (self.raw.upgrade(), other.raw.upgrade()) {
-            (Some(p1), Some(p2)) => p1 == p2,
-            _ => false,
-        }
+        self.render_id.ptr_eq(&other.render_id)
+            && self.render_revision == other.render_revision
+            && self.bounds == other.bounds
     }
 }
 
-fn highlight_line(
-    line: &cosmic_text::BufferLine,
-    from: usize,
-    to: usize,
-) -> impl Iterator<Item = (f32, f32)> + '_ {
-    let layout = line.layout_opt().map(Vec::as_slice).unwrap_or_default();
-
-    layout.iter().map(move |visual_line| {
-        let start = visual_line
-            .glyphs
-            .first()
-            .map(|glyph| glyph.start)
-            .unwrap_or(0);
-        let end = visual_line
-            .glyphs
-            .last()
-            .map(|glyph| glyph.end)
-            .unwrap_or(0);
-
-        let range = start.max(from)..end.min(to);
-
-        if range.is_empty() {
-            (0.0, 0.0)
-        } else if range.start == start && range.end == end {
-            (0.0, visual_line.w)
-        } else {
-            let first_glyph = visual_line
-                .glyphs
-                .iter()
-                .position(|glyph| range.start <= glyph.start)
-                .unwrap_or(0);
-
-            let mut glyphs = visual_line.glyphs.iter();
-
-            let x =
-                glyphs.by_ref().take(first_glyph).map(|glyph| glyph.w).sum();
-
-            let width: f32 = glyphs
-                .take_while(|glyph| range.end > glyph.start)
-                .map(|glyph| glyph.w)
-                .sum();
-
-            (x, width)
-        }
-    })
+/// Geometry of the editor's native text viewport in logical pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Viewport {
+    /// Dimensions of the clipped text viewport.
+    pub size: Size,
+    /// Measured and estimated content extents.
+    pub content: Size,
+    /// Offset into the native document layout.
+    pub offset: Point,
+    /// Height of one unwrapped line.
+    pub line_height: f32,
 }
 
-fn visual_lines_offset(line: usize, buffer: &cosmic_text::Buffer) -> i32 {
-    let scroll = buffer.scroll();
+/// Narrow a visual glyph run to the horizontal region being painted.
+/// Cosmic Text lays out glyphs in visual order, descending in RTL runs.
+pub fn visible_glyphs<'a>(
+    run: &cosmic_text::LayoutRun<'a>,
+    left: f32,
+    right: f32,
+) -> &'a [cosmic_text::LayoutGlyph] {
+    let glyphs = run.glyphs;
+    let (start, end) = if run.rtl {
+        (
+            glyphs.partition_point(|glyph| glyph.x > right),
+            glyphs.partition_point(|glyph| glyph.x + glyph.w >= left),
+        )
+    } else {
+        (
+            glyphs.partition_point(|glyph| glyph.x + glyph.w < left),
+            glyphs.partition_point(|glyph| glyph.x <= right),
+        )
+    };
+    &glyphs[start.min(end)..end]
+}
 
-    let start = scroll.line.min(line);
-    let end = scroll.line.max(line);
+/// Visit clipped, contiguous regions of a selected byte range in one visual run.
+pub fn visit_range(
+    run: &cosmic_text::LayoutRun<'_>,
+    horizontal: f32,
+    width: f32,
+    range: Range<usize>,
+    mut visit: impl FnMut(Rectangle),
+) {
+    if range.is_empty() {
+        return;
+    }
+    let mut region: Option<Rectangle> = None;
+    for glyph in visible_glyphs(run, horizontal, horizontal + width) {
+        let left = (glyph.x - horizontal).max(0.0);
+        let right = (glyph.x + glyph.w - horizontal).min(width);
+        if glyph.start < range.end && glyph.end > range.start && right > left {
+            if let Some(current) = &mut region
+                && left <= current.x + current.width + 0.5
+                && right + 0.5 >= current.x
+            {
+                let end = right.max(current.x + current.width);
+                current.x = current.x.min(left);
+                current.width = end - current.x;
+                continue;
+            }
+            if let Some(previous) = region.replace(Rectangle {
+                x: left,
+                y: run.line_top,
+                width: right - left,
+                height: run.line_height,
+            }) {
+                visit(previous);
+            }
+        }
+    }
+    if let Some(region) = region {
+        visit(region);
+    }
+}
 
-    let visual_lines_offset: usize = buffer.lines[start..]
-        .iter()
-        .take(end - start)
-        .map(|line| line.layout_opt().map(Vec::len).unwrap_or_default())
-        .sum();
+fn hit_run(run: &cosmic_text::LayoutRun<'_>, x: f32) -> cosmic_text::Cursor {
+    use cosmic_text::{Affinity, Cursor};
+    let Some(first) = run.glyphs.first() else {
+        return Cursor::new(run.line_i, 0);
+    };
+    let glyph = if run.rtl {
+        let index = run.glyphs.partition_point(|glyph| glyph.x > x);
+        run.glyphs
+            .get(index)
+            .unwrap_or_else(|| run.glyphs.last().expect("nonempty run"))
+    } else {
+        let index = run.glyphs.partition_point(|glyph| glyph.x + glyph.w < x);
+        run.glyphs
+            .get(index)
+            .unwrap_or_else(|| run.glyphs.last().expect("nonempty run"))
+    };
+    if glyph.w <= 0.0 {
+        return Cursor::new(run.line_i, first.start);
+    }
+    let cluster = &run.text[glyph.start..glyph.end];
+    let count = cluster.graphemes(true).count().max(1);
+    let part = ((x - glyph.x) / glyph.w).clamp(0.0, 1.0) * count as f32;
+    let logical = if glyph.level.is_rtl() {
+        count as f32 - part
+    } else {
+        part
+    };
+    let edge = logical.round() as usize;
+    let index = cluster
+        .grapheme_indices(true)
+        .nth(edge)
+        .map_or(glyph.end, |(offset, _)| glyph.start + offset);
+    let affinity = if index == glyph.start {
+        Affinity::After
+    } else {
+        Affinity::Before
+    };
+    Cursor::new_with_affinity(run.line_i, index, affinity)
+}
 
-    visual_lines_offset as i32 * if scroll.line < line { 1 } else { -1 }
+fn caret_x(
+    run: &cosmic_text::LayoutRun<'_>,
+    caret: cosmic_text::Cursor,
+    horizontal: f32,
+    width: f32,
+) -> Option<f32> {
+    if run.glyphs.is_empty() {
+        return (caret.index == 0).then_some(0.0);
+    }
+    let mut fallback = None;
+    for glyph in visible_glyphs(run, horizontal - 1.0, horizontal + width + 1.0)
+    {
+        if !(glyph.start..=glyph.end).contains(&caret.index) {
+            continue;
+        }
+        let rtl = glyph.level.is_rtl();
+        let fraction = if caret.index == glyph.start {
+            0.0
+        } else if caret.index == glyph.end {
+            1.0
+        } else {
+            let cluster = &run.text[glyph.start..glyph.end];
+            cluster[..caret.index - glyph.start].graphemes(true).count() as f32
+                / cluster.graphemes(true).count().max(1) as f32
+        };
+        let x = glyph.x + glyph.w * if rtl { 1.0 - fraction } else { fraction };
+        if (caret.index != glyph.end
+            && caret.affinity == cosmic_text::Affinity::After)
+            || (caret.index != glyph.start
+                && caret.affinity == cosmic_text::Affinity::Before)
+        {
+            return Some(x);
+        }
+        fallback = Some(x);
+    }
+    fallback
 }
 
 fn to_motion(motion: Motion) -> cosmic_text::Motion {

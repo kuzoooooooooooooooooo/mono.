@@ -16,6 +16,7 @@ pub const TAB_STRIP: &str = "title-tabs";
 pub const TAB_LEFT: f32 = 44.0;
 const TAB_HEIGHT: f32 = 26.0;
 const TAB_EXTRAS: f32 = 45.0;
+const ESTIMATED_TAB_GLYPH: f32 = 7.0;
 const CAPTION_WIDTH: f32 = 42.0;
 const PLUS_WIDTH: f32 = 28.0;
 const DRAG_MIN: f32 = 48.0;
@@ -27,7 +28,7 @@ pub fn tab_extent(tab: &Tab) -> f32 {
         .chars()
         .map(|ch| if ch.len_utf8() > 2 { 2 } else { 1 })
         .sum();
-    (TAB_EXTRAS + columns as f32 * 6.5).clamp(84.0, 187.0) + 4.0
+    (TAB_EXTRAS + columns as f32 * ESTIMATED_TAB_GLYPH).clamp(84.0, 187.0) + 4.0
 }
 
 pub fn tab_strip_width(tabs: &[Tab], width: f32) -> f32 {
@@ -102,14 +103,14 @@ fn tab_view<'a>(app: &'a App, index: usize, tab: &'a Tab) -> Element<'a, Message
     let context = matches!(app.popup, Some(popup) if matches!(popup.kind, crate::app::PopupKind::Tab { id, .. } if id == tab.id));
     let title = tab.document.title();
     let extent = tab_extent(tab);
-    let max_columns = ((extent - TAB_EXTRAS) / 6.5).min(22.0) as usize;
+    let max_columns = ((extent - TAB_EXTRAS) / ESTIMATED_TAB_GLYPH).min(22.0) as usize;
     let mut label_content = row![].spacing(4).align_y(Alignment::Center);
     if tab.document.is_dirty() {
         label_content = label_content.push(Element::new(Icon(Glyph::Dirty)));
     }
     let label_content = label_content.push(
         text(abbreviate(&title, max_columns))
-            .size(12)
+            .size(theme::UI_TEXT)
             .wrapping(text::Wrapping::None),
     );
     let label = button(

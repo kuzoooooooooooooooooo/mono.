@@ -1,10 +1,13 @@
 mod encoding;
+pub mod search;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
+use iced_graphics::text::editor::Viewport;
 
 pub use encoding::EncodingError;
 use encoding::{Buffer, Ending};
@@ -20,7 +23,9 @@ pub struct Document {
     has_bom: bool,
     preferred_ending: Ending,
     characters: usize,
-    longest_line: usize,
+    line_starts: Vec<usize>,
+    column_checkpoints: Vec<(usize, usize)>,
+    revision: u64,
     dirty: bool,
     undo: VecDeque<Snapshot>,
     redo: VecDeque<Snapshot>,
@@ -44,12 +49,15 @@ impl Document {
     }
 
     fn new(buffer: Buffer, has_bom: bool, path: Option<PathBuf>) -> Self {
+        let (line_starts, column_checkpoints) = index_lines(&buffer.text);
         Self {
             content: Content::with_text(&buffer.text),
             saved: buffer.clone(),
             preferred_ending: buffer.preferred_ending(),
             characters: buffer.text.chars().count(),
-            longest_line: longest_line(&buffer.text),
+            line_starts,
+            column_checkpoints,
+            revision: 0,
             buffer,
             path,
             has_bom,
@@ -63,11 +71,127 @@ impl Document {
         &self.content
     }
 
-    pub(crate) fn invalidate_render_cache(&mut self) {
-        // Tiny Skia can treat two live Iced 0.14 editor buffers with the
-        // same dimensions and font as equal. A zero scroll expires the old
-        // buffer's rendering reference while preserving its text and view.
-        self.content.perform(Action::Scroll { lines: 0 });
+    pub fn text(&self) -> &str {
+        &self.buffer.text
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn viewport(&self) -> Viewport {
+        self.content
+            .with_editor(iced_graphics::text::Editor::viewport)
+    }
+
+    pub fn scroll_to(&mut self, x: f32, y: f32) {
+        self.content
+            .with_editor_mut(|editor| editor.scroll_to(x, y));
+    }
+
+    pub fn reveal(&mut self, offset: usize) {
+        let position = self.position_of(offset);
+        self.content
+            .with_editor_mut(|editor| editor.reveal(position));
+    }
+
+    pub fn goto_line(&mut self, input: &str) -> bool {
+        let Some(line) = logical_line(input, self.line_count()) else {
+            return false;
+        };
+        self.content.move_to(Cursor {
+            position: Position { line, column: 0 },
+            selection: None,
+        });
+        true
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.content.with_editor(|editor| {
+            editor
+                .selection_bounds()
+                .is_some_and(|(start, end)| start != end)
+        })
+    }
+
+    pub fn selected_query(&self) -> Option<&str> {
+        let (start, end) = self
+            .content
+            .with_editor(iced_graphics::text::Editor::selection_bounds)?;
+        let start = self.offset_of(start);
+        let end = self.offset_of(end);
+        let text = self.text().get(start..end)?;
+        (text.len() <= 1024 && !text.is_empty() && !text.contains('\n')).then_some(text)
+    }
+
+    pub fn cursor_offset(&self) -> usize {
+        self.offset_of(self.content.cursor().position)
+    }
+
+    pub fn line_start(&self, line: usize) -> usize {
+        self.line_starts
+            .get(line)
+            .copied()
+            .unwrap_or(self.text().len())
+    }
+
+    fn offset_of(&self, position: Position) -> usize {
+        (self.line_start(position.line) + position.column).min(self.text().len())
+    }
+
+    fn position_of(&self, offset: usize) -> Position {
+        let line = self
+            .line_starts
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        Position {
+            line,
+            column: offset - self.line_starts[line],
+        }
+    }
+
+    pub(crate) fn replace(
+        &mut self,
+        ranges: &[Range<usize>],
+        replacement: &str,
+    ) -> Result<bool, EncodingError> {
+        if replacement.contains('\0') {
+            return Err(EncodingError::NullCharacter);
+        }
+        if ranges.is_empty() {
+            return Ok(false);
+        }
+        let normalized;
+        let replacement = if replacement.contains('\r') {
+            normalized = Buffer::parse(replacement);
+            &normalized.text
+        } else {
+            replacement
+        };
+        let new = self
+            .buffer
+            .replaced(ranges, replacement, self.preferred_ending);
+        if new == self.buffer {
+            return Ok(false);
+        }
+        let cursor = self.content.cursor();
+        let target_byte = ranges[0].start + replacement.len();
+        self.content = Content::with_text(&new.text);
+        let previous = std::mem::replace(&mut self.buffer, new);
+        self.refresh_stats();
+        self.content.move_to(Cursor {
+            position: self.position_of(target_byte),
+            selection: None,
+        });
+        push_history(
+            &mut self.undo,
+            Snapshot {
+                buffer: previous,
+                cursor,
+            },
+        );
+        self.redo.clear();
+        Ok(true)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -76,12 +200,20 @@ impl Document {
 
     pub fn cursor_position(&self) -> (usize, usize) {
         let cursor = self.content.cursor().position;
-        let column = self.content.line(cursor.line).map_or(0, |line| {
-            line.text
-                .char_indices()
-                .take_while(|(offset, _)| *offset < cursor.column)
-                .count()
-        });
+        let start = self.line_start(cursor.line);
+        let offset = self.offset_of(cursor);
+        let checkpoint = self
+            .column_checkpoints
+            .partition_point(|&(byte, _)| byte <= offset);
+        let (start, column) = self.column_checkpoints[..checkpoint]
+            .last()
+            .copied()
+            .filter(|&(byte, _)| byte >= start)
+            .unwrap_or((start, 0));
+        let column = self
+            .text()
+            .get(start..offset)
+            .map_or(column, |tail| column + tail.chars().count());
         (cursor.line + 1, column + 1)
     }
 
@@ -106,10 +238,6 @@ impl Document {
 
     pub fn character_count(&self) -> usize {
         self.characters
-    }
-
-    pub fn longest_line(&self) -> usize {
-        self.longest_line
     }
 
     pub fn bytes(&self) -> Vec<u8> {
@@ -189,25 +317,42 @@ impl Document {
 
     fn refresh_stats(&mut self) {
         self.characters = self.buffer.text.chars().count();
-        self.longest_line = longest_line(&self.buffer.text);
+        (self.line_starts, self.column_checkpoints) = index_lines(&self.buffer.text);
+        self.revision = self.revision.wrapping_add(1);
         self.dirty = self.buffer != self.saved;
     }
 }
 
-fn longest_line(text: &str) -> usize {
-    text.split('\n')
-        .map(|line| {
-            // Allow room for tab stops and wide glyphs in the unwrapped view.
-            line.chars()
-                .map(|ch| match ch {
-                    '\t' => 8,
-                    ch if ch.len_utf8() <= 2 => 1,
-                    _ => 2,
-                })
-                .sum()
-        })
-        .max()
-        .unwrap_or_default()
+pub fn logical_line(input: &str, line_count: usize) -> Option<usize> {
+    let input = input.trim();
+    if input.is_empty() || !input.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    input
+        .parse::<usize>()
+        .ok()?
+        .checked_sub(1)
+        .filter(|line| *line < line_count)
+}
+
+fn index_lines(text: &str) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let mut starts = Vec::new();
+    let mut checkpoints = Vec::new();
+    let mut start = 0;
+    for line in text.split('\n') {
+        starts.push(start);
+        if line.len() > 512 {
+            let mut last = 0;
+            for (column, (byte, _)) in line.char_indices().enumerate() {
+                if byte - last >= 512 {
+                    checkpoints.push((start + byte, column));
+                    last = byte;
+                }
+            }
+        }
+        start += line.len() + 1;
+    }
+    (starts, checkpoints)
 }
 
 fn byte_offset(text: &str, position: Position) -> usize {
@@ -228,5 +373,173 @@ fn push_history(history: &mut VecDeque<Snapshot>, snapshot: Snapshot) {
         if let Some(state) = history.pop_front() {
             bytes -= state.buffer.byte_size();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::text::{LineHeight, Wrapping, editor::Editor as _, highlighter::PlainText};
+    use iced::{Font, Pixels, Point, Size, Vector};
+
+    fn document(text: &str) -> Document {
+        Document::from_bytes("notes.txt".into(), text.as_bytes()).unwrap()
+    }
+
+    fn layout(document: &mut Document, width: f32, height: f32, size: f32, wrap: Wrapping) {
+        document.content.with_editor_mut(|editor| {
+            editor.update(
+                Size::new(width, height),
+                Font::MONOSPACE,
+                Pixels(size),
+                LineHeight::Relative(1.3),
+                wrap,
+                &mut PlainText,
+            );
+        });
+    }
+
+    #[test]
+    fn mixed_endings_and_bom_survive_replace_all_and_undo_redo() {
+        let original = "\u{feff}Київ\r\nA\rКИЇВ\n\nfoo Kyiv\r";
+        let mut document = document(original);
+        let mut results = search::Results::default();
+        results.update(document.text(), "київ", search::Options::default(), 0);
+        assert!(document.replace(&results.ranges, "місто\nclose").unwrap());
+        let replaced = "\u{feff}місто\r\nclose\r\nA\rмісто\r\nclose\n\nfoo Kyiv\r";
+        assert_eq!(document.bytes(), replaced.as_bytes());
+        assert_eq!(document.saved_bytes(), original.as_bytes());
+        assert!(document.is_dirty());
+        assert!(document.has_bom());
+        document.undo();
+        assert_eq!(document.bytes(), original.as_bytes());
+        assert!(!document.is_dirty() && !document.can_undo());
+        document.redo();
+        assert_eq!(document.bytes(), replaced.as_bytes());
+    }
+
+    #[test]
+    fn replacement_is_literal_on_the_original_matches_and_supports_deletion() {
+        let mut document = document("aaaa\rthree\n🙂!");
+        let mut results = search::Results::default();
+        results.update(document.text(), "aa", search::Options::default(), 0);
+        assert!(document.replace(&results.ranges, "aaa").unwrap());
+        assert_eq!(document.bytes(), "aaaaaa\rthree\n🙂!".as_bytes());
+        results.clear();
+        results.update(document.text(), "🙂", search::Options::default(), 0);
+        assert!(document.replace(&results.ranges, "").unwrap());
+        assert_eq!(document.bytes(), b"aaaaaa\rthree\n!");
+        assert_eq!(document.cursor_offset(), "aaaaaa\nthree\n".len());
+        assert_eq!(document.replace(&[], "unused"), Ok(false));
+        assert_eq!(
+            document.replace(std::slice::from_ref(&(0..1)), "\0"),
+            Err(EncodingError::NullCharacter)
+        );
+    }
+
+    #[test]
+    fn logical_line_validation_handles_empty_documents_trailing_lines_and_wrapping() {
+        let mut empty = Document::default();
+        assert!(empty.goto_line("1"));
+        assert!(!empty.goto_line("2"));
+        let mut document = document("wrap me around this viewport please\nlast\n");
+        layout(&mut document, 50.0, 40.0, 15.0, Wrapping::WordOrGlyph);
+        for invalid in [
+            "",
+            "-1",
+            "0",
+            "4",
+            "3.0",
+            "+1",
+            "999999999999999999999999999",
+        ] {
+            assert!(!document.goto_line(invalid), "{invalid}");
+        }
+        assert!(document.goto_line(" 3 "));
+        layout(&mut document, 50.0, 40.0, 15.0, Wrapping::WordOrGlyph);
+        assert_eq!(document.cursor_position(), (3, 1));
+        assert!(document.viewport().offset.y > 0.0);
+        assert!(!document.is_dirty() && !document.can_undo());
+    }
+
+    #[test]
+    fn viewport_counts_visual_rows_and_keeps_tab_scroll_independent() {
+        let mut first = document(&("word ".repeat(100) + "\nend"));
+        let mut second = document("two words");
+        layout(&mut first, 105.0, 60.0, 15.0, Wrapping::WordOrGlyph);
+        layout(&mut second, 105.0, 60.0, 15.0, Wrapping::WordOrGlyph);
+        let before = first.viewport();
+        assert!(before.content.height > before.line_height * 10.0);
+        first.scroll_to(10000.0, 10000.0);
+        assert_eq!(second.viewport().offset, Point::ORIGIN);
+        assert_eq!(first.viewport().offset.x, 0.0);
+        assert!(
+            (first.viewport().offset.y - (before.content.height - before.size.height)).abs() < 1.0
+        );
+        layout(&mut first, 1000.0, 700.0, 12.0, Wrapping::WordOrGlyph);
+        assert_eq!(first.viewport().offset, Point::ORIGIN);
+        layout(&mut first, 115.0, 80.0, 20.0, Wrapping::None);
+        assert!(first.viewport().content.width > 3000.0);
+        first.scroll_to(200.0, 50.0);
+        layout(&mut second, 90.0, 70.0, 22.0, Wrapping::None);
+        assert!(first.viewport().offset.x > 100.0);
+        assert_eq!(second.viewport().offset, Point::ORIGIN);
+    }
+
+    #[test]
+    fn drag_only_updates_visible_geometry_and_keeps_text_and_history() {
+        let original = ("Київ and Україна with emoji 🙂\n").repeat(3000);
+        let mut document = document(&original);
+        layout(&mut document, 260.0, 110.0, 15.0, Wrapping::WordOrGlyph);
+        let revision = document.revision();
+        let characters = document.character_count();
+        let before = document
+            .content
+            .with_editor(iced_graphics::text::Editor::downgrade);
+        document
+            .perform(Action::Click(Point::new(0.0, 2.0)))
+            .unwrap();
+        let changed = document
+            .content
+            .with_editor_mut(|editor| editor.drag(Point::new(120.0, 69.0), Vector::ZERO));
+        assert!(changed);
+        assert!(document.has_selection());
+        assert_eq!(
+            document
+                .content
+                .with_editor(iced_graphics::text::Editor::downgrade),
+            before
+        );
+        assert!(
+            !document
+                .content
+                .with_editor_mut(|editor| editor.drag(Point::new(120.0, 69.0), Vector::ZERO))
+        );
+        document.content.with_editor_mut(|editor| {
+            editor.drag(Point::new(200.0, 123.0), Vector::new(0.0, 300.0))
+        });
+        assert!(document.viewport().offset.y > 0.0);
+        assert_eq!(document.revision(), revision);
+        assert_eq!(document.character_count(), characters);
+        assert_eq!(document.text(), original);
+        assert!(!document.can_undo() && !document.is_dirty());
+    }
+
+    #[test]
+    fn reveal_scrolls_a_long_line_without_moving_the_editor_caret() {
+        let mut document = document(&("Київ ".repeat(400) + "match\n"));
+        layout(&mut document, 200.0, 140.0, 15.0, Wrapping::None);
+        let start = document.text().find("match").unwrap();
+        document.reveal(start);
+        layout(&mut document, 200.0, 140.0, 15.0, Wrapping::None);
+        assert!(document.viewport().offset.x > 1000.0);
+        assert_eq!(document.cursor_position(), (1, 1));
+        assert_eq!(document.revision(), 0);
+        document
+            .perform(Action::Move(iced::widget::text_editor::Motion::DocumentEnd))
+            .unwrap();
+        layout(&mut document, 200.0, 140.0, 15.0, Wrapping::None);
+        assert_eq!(document.cursor_position(), (2, 1));
+        assert_eq!(document.viewport().offset.x, 0.0);
     }
 }
