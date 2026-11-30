@@ -4,26 +4,32 @@ mono.notepad opens at 1000 × 700 logical pixels. A single 36 px title bar holds
 
 | Role | Color |
 | --- | --- |
-| Window chrome | `#050506` |
+| Window chrome | `#080808` |
 | Editor | `#0C0C0D` |
-| Menu surface | `#111113` |
-| Active tab | `#202023` |
-| Hover | `#252529` |
-| Borders | `#242426` |
-| Primary text | `#E8E8EB` |
-| Secondary text | `#929297` |
-| Muted text | `#777780` |
+| Menu surface | `#090909` |
+| Active tab | `#161616` |
+| Hover | `#181818` |
+| Borders | `#222222` |
+| Primary text | `#E0E0E0` |
+| Secondary text | `#858585` |
+| Muted text | `#797979` |
 | Product accent | `#B5BDED` |
 
-Use a system sans-serif for controls and Consolas on Windows for the editor. The editor defaults to 15 logical px and uses advanced shaping and system font fallback. Keep its padding at 12 px vertically and 16 px horizontally.
+Use locally embedded Figtree Regular at 12 logical px for general labels and tabs, and 11 logical px for menu labels and shortcuts. Iced uses system font fallback for Ukrainian and other Cyrillic text, symbols, and emoji. The editor uses Consolas on Windows. The editor defaults to 15 logical px and uses advanced shaping and system font fallback. Keep its padding at 12 px vertically and 16 px horizontally.
 
 The local app mark is an outlined document with a lavender line. The executable and taskbar use a rasterized version of the same mark. Caption icons fit a 16 px box. Use flat surfaces, one-pixel borders, and 4–6 px corner radii.
 
 - **Title bar.** The unused space between the plus and window controls is the drag region. Reserve frame edges and corners for native resize requests. Double-clicking the drag region toggles maximize and restore.
 - **Tabs.** A filled surface marks the active tab, and lavender marks unsaved changes. A contextual outline identifies the clicked tab without selecting it. Ellipsized titles have tooltips. The tab strip scrolls while the plus and window controls stay visible.
-- **Menus.** Use 26 px rows, trailing shortcut labels, muted disabled actions, and a lavender outline on the selected row. Hover or activate a category to show its commands. Escape and outside clicks dismiss menus.
+- **Menus.** Use 22 px rows, 2 px row gaps, 3 px popup padding, and corner radii of 3 px for rows and 6 px for popups. Align shortcut labels to the right and keep disabled actions readable. Use flat hover and selection fills and reserve the lavender outline for keyboard focus. Hover or activate a category to show its commands. Escape and outside clicks dismiss menus.
 - **Status.** Place the cursor location first, then logical line and character counts. Encoding and zoom align to the right.
 - **Prompts.** Dim the editor while asking about unsaved changes. Show the affected tab and preserve drafts until every confirmation in the operation is resolved.
+
+## Visual reference and font license
+
+Menu density, typography, and flat surfaces draw inspiration from [towavue at revision 03cd154](https://github.com/sheetau/towavue/tree/03cd15474508801f6c384d3c0a3d64113b15d25d/crates/towavue-app). The layout and styles are implemented in Iced with the existing mono.notepad icon.
+
+The bundled [Figtree Regular](assets/fonts/Figtree-Regular.ttf) is the original static TTF from [Figtree v2.0.3](https://github.com/erikdkennedy/figtree/tree/be6cb018f2f93a9b1195f3dfd077123f718c65f8/fonts/ttf), copyright 2022 The Figtree Project Authors. It is distributed with the [SIL Open Font License 1.1 and copyright notice](assets/fonts/OFL-Figtree.txt).
 
 ## mono. identity
 

@@ -1,15 +1,15 @@
 use iced::widget::{button, container, scrollable, text_editor};
 use iced::{Background, Border, Color, Font, Theme, color};
 
-pub const CHROME: Color = color!(0x050506);
+pub const CHROME: Color = color!(0x080808);
 pub const EDITOR: Color = color!(0x0C0C0D);
-pub const MENU: Color = color!(0x111113);
-pub const ACTIVE: Color = color!(0x202023);
-pub const HOVER: Color = color!(0x252529);
-pub const BORDER: Color = color!(0x242426);
-pub const PRIMARY: Color = color!(0xE8E8EB);
-pub const SECONDARY: Color = color!(0x929297);
-pub const MUTED: Color = color!(0x777780);
+pub const MENU: Color = color!(0x090909);
+pub const ACTIVE: Color = color!(0x161616);
+pub const HOVER: Color = color!(0x181818);
+pub const BORDER: Color = color!(0x222222);
+pub const PRIMARY: Color = color!(0xE0E0E0);
+pub const SECONDARY: Color = color!(0x858585);
+pub const MUTED: Color = color!(0x797979);
 pub const ACCENT: Color = color!(0xB5BDED);
 
 pub fn dark(_: &crate::app::App) -> Theme {
@@ -104,14 +104,20 @@ pub fn tab_label(active: bool, status: button::Status) -> button::Style {
     style
 }
 
-pub fn menu_item(focused: bool, parent: bool, status: button::Status) -> button::Style {
+pub fn menu_item(
+    selected: bool,
+    keyboard_focus: bool,
+    parent: bool,
+    status: button::Status,
+) -> button::Style {
     let mut style = control(status);
-    if focused {
-        style.background = Some(HOVER.into());
-        style.border = outline(ACCENT, 4.0);
-    } else if parent {
-        style.background = Some(ACTIVE.into());
-        style.text_color = ACCENT;
+    style.border.radius = 3.0.into();
+    if selected || parent {
+        let fill = if selected { HOVER } else { ACTIVE };
+        style.background = Some(fill.into());
+    }
+    if keyboard_focus {
+        style.border = outline(ACCENT, 3.0);
     }
     style
 }

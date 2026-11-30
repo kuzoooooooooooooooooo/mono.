@@ -63,6 +63,7 @@ pub enum PopupKind {
 pub struct Popup {
     pub kind: PopupKind,
     pub selected: Option<MenuAction>,
+    pub keyboard_focus: bool,
 }
 
 impl Popup {
@@ -70,6 +71,7 @@ impl Popup {
         Self {
             kind: PopupKind::Tab { id, x },
             selected: None,
+            keyboard_focus: false,
         }
     }
 }
@@ -155,17 +157,6 @@ impl App {
                     Command::ResetZoom,
                     self.zoom != DEFAULT_ZOOM,
                 ),
-                item("Minimize window", "", Command::Minimize, true),
-                item(
-                    if self.maximized {
-                        "Restore window"
-                    } else {
-                        "Maximize window"
-                    },
-                    "",
-                    Command::Maximize,
-                    true,
-                ),
             ],
             Category::Help => vec![item("About mono.notepad", "", Command::About, true)],
         }
@@ -195,7 +186,7 @@ impl App {
         ]
     }
 
-    pub(super) fn toggle_menu(&mut self) -> Task<Message> {
+    pub(super) fn toggle_menu(&mut self, keyboard_focus: bool) -> Task<Message> {
         if matches!(
             self.popup,
             Some(Popup {
@@ -208,11 +199,16 @@ impl App {
         self.popup = Some(Popup {
             kind: PopupKind::Main { category: None },
             selected: Some(MenuAction::Category(Category::File)),
+            keyboard_focus,
         });
         Task::none()
     }
 
-    pub(super) fn hover_menu(&mut self, action: MenuAction) -> Task<Message> {
+    pub(super) fn select_menu_item(
+        &mut self,
+        action: MenuAction,
+        keyboard_focus: bool,
+    ) -> Task<Message> {
         if let Some(popup) = &mut self.popup {
             if let (PopupKind::Main { category }, MenuAction::Category(next)) =
                 (&mut popup.kind, action)
@@ -220,17 +216,22 @@ impl App {
                 *category = Some(next);
             }
             popup.selected = Some(action);
+            popup.keyboard_focus = keyboard_focus;
         }
         Task::none()
     }
 
-    pub(super) fn choose_menu(&mut self, action: MenuAction) -> Task<Message> {
+    pub(super) fn choose_menu(
+        &mut self,
+        action: MenuAction,
+        keyboard_focus: bool,
+    ) -> Task<Message> {
         let Some(popup) = self.popup else {
             return Task::none();
         };
         match (popup.kind, action) {
             (PopupKind::Main { .. }, MenuAction::Category(category)) => {
-                self.enter_category(category)
+                self.enter_category(category, keyboard_focus)
             }
             (
                 PopupKind::Main {
@@ -261,7 +262,7 @@ impl App {
 
     pub(super) fn navigate_menu(&mut self, key: MenuKey) -> Task<Message> {
         match key {
-            MenuKey::Open => return self.toggle_menu(),
+            MenuKey::Open => return self.toggle_menu(true),
             MenuKey::Context => {
                 let tab_left: f32 = self.tabs[..self.active].iter().map(tab_extent).sum();
                 let strip_width = tab_strip_width(&self.tabs, self.size.width);
@@ -269,6 +270,7 @@ impl App {
                 self.popup = Some(Popup::tab(self.tabs[self.active].id, x));
                 if let Some(popup) = &mut self.popup {
                     popup.selected = Some(MenuAction::Tab(TabAction::Close));
+                    popup.keyboard_focus = true;
                 }
                 return Task::none();
             }
@@ -281,12 +283,12 @@ impl App {
         match key {
             MenuKey::Enter => {
                 if let Some(action) = popup.selected {
-                    return self.choose_menu(action);
+                    return self.choose_menu(action, true);
                 }
             }
             MenuKey::Right => {
                 if let Some(MenuAction::Category(category)) = popup.selected {
-                    return self.enter_category(category);
+                    return self.enter_category(category, true);
                 }
             }
             MenuKey::Left => match popup.kind {
@@ -296,6 +298,7 @@ impl App {
                     self.popup = Some(Popup {
                         kind: PopupKind::Main { category: None },
                         selected: Some(MenuAction::Category(category)),
+                        keyboard_focus: true,
                     });
                 }
                 PopupKind::Tab { .. } => return self.command(Command::Dismiss),
@@ -327,7 +330,7 @@ impl App {
                         (None, true) => enabled.len() - 1,
                         (None, false) => 0,
                     };
-                    return self.hover_menu(enabled[next]);
+                    return self.select_menu_item(enabled[next], true);
                 }
             }
             MenuKey::Open | MenuKey::Context => unreachable!(),
@@ -335,7 +338,7 @@ impl App {
         Task::none()
     }
 
-    fn enter_category(&mut self, category: Category) -> Task<Message> {
+    fn enter_category(&mut self, category: Category, keyboard_focus: bool) -> Task<Message> {
         let selected = self
             .commands(category)
             .into_iter()
@@ -346,6 +349,7 @@ impl App {
                 category: Some(category),
             },
             selected,
+            keyboard_focus,
         });
         Task::none()
     }

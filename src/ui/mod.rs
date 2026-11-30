@@ -187,7 +187,7 @@ fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {
     let dialog = container(
         column![
             text(heading).size(18),
-            container(scrollable(text(detail).size(14)).height(Length::Shrink)).max_height(112),
+            container(scrollable(text(detail).size(12)).height(Length::Shrink)).max_height(112),
             row![Space::new().width(Fill), actions.spacing(8)],
         ]
         .spacing(16),
@@ -208,7 +208,7 @@ fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {
 }
 
 fn prompt_button(label: &str, choice: Choice, primary: bool) -> iced::widget::Button<'_, Message> {
-    button(text(label).size(13))
+    button(text(label).size(12))
         .padding([7, 12])
         .on_press(Message::Confirm(choice))
         .style(move |_, status| theme::action(primary, status))

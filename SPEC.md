@@ -1,6 +1,6 @@
 # mono.notepad · Phase 02
 
-Version **0.1.0-alpha.2** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.2.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 

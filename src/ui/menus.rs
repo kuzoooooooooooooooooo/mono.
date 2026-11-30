@@ -6,12 +6,13 @@ use iced::{Alignment, Element, Fill, Padding};
 use crate::app::{App, Category, MenuAction, MenuItem, Message, Popup, PopupKind, categories};
 use crate::theme;
 
-const TOP: f32 = super::chrome::HEIGHT + 3.0;
+const TOP: f32 = super::chrome::HEIGHT + 1.0;
 const INSET: f32 = 6.0;
-const ROOT_WIDTH: f32 = 120.0;
-const MENU_WIDTH: f32 = 228.0;
-const ROW_HEIGHT: f32 = 26.0;
-const PANEL_PADDING: f32 = 4.0;
+const ROOT_WIDTH: f32 = 108.0;
+const MENU_WIDTH: f32 = 212.0;
+const ROW_HEIGHT: f32 = 22.0;
+const ROW_GAP: f32 = 2.0;
+const PANEL_PADDING: f32 = 3.0;
 
 pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
     responsive(move |size| {
@@ -23,17 +24,19 @@ pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
         match popup.kind {
             PopupKind::Main { category } => {
                 layers = layers.push(position(
-                    panel(categories(), ROOT_WIDTH, popup.selected, category),
+                    panel(categories(), ROOT_WIDTH, popup, category),
                     INSET,
                     TOP,
                 ));
                 if let Some(category) = category {
                     let items = app.commands(category);
-                    let top = TOP + PANEL_PADDING + category as u8 as f32 * ROW_HEIGHT;
-                    let max_top =
-                        size.height - items.len() as f32 * ROW_HEIGHT - 2.0 * PANEL_PADDING - INSET;
+                    let top = TOP + PANEL_PADDING + category as u8 as f32 * (ROW_HEIGHT + ROW_GAP);
+                    let max_top = size.height - items.len() as f32 * (ROW_HEIGHT + ROW_GAP)
+                        + ROW_GAP
+                        - 2.0 * PANEL_PADDING
+                        - INSET;
                     layers = layers.push(position(
-                        panel(items, MENU_WIDTH, popup.selected, None),
+                        panel(items, MENU_WIDTH, popup, None),
                         INSET + ROOT_WIDTH - 2.0,
                         top.min(max_top).max(INSET),
                     ));
@@ -42,11 +45,7 @@ pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
             PopupKind::Tab { id, x } => {
                 let items = app.tab_items(id);
                 let left = x.clamp(INSET, (size.width - MENU_WIDTH - INSET).max(INSET));
-                layers = layers.push(position(
-                    panel(items, MENU_WIDTH, popup.selected, None),
-                    left,
-                    TOP,
-                ));
+                layers = layers.push(position(panel(items, MENU_WIDTH, popup, None), left, TOP));
             }
         }
         layers.into()
@@ -67,32 +66,37 @@ fn position(element: Element<'_, Message>, left: f32, top: f32) -> Element<'_, M
 fn panel<'a>(
     items: impl IntoIterator<Item = MenuItem>,
     width: f32,
-    selected: Option<MenuAction>,
+    popup: Popup,
     category: Option<Category>,
 ) -> Element<'a, Message> {
-    let mut rows = column![].width(Fill);
+    let mut rows = column![].width(Fill).spacing(ROW_GAP);
     for item in items {
         if item.separator_before {
-            rows = rows.push(container(super::divider()).padding([4, 6]));
+            rows = rows.push(container(super::divider()).padding([1, 5]));
         }
         let is_category = matches!(item.action, MenuAction::Category(_));
         let parent = category.is_some_and(|category| item.action == MenuAction::Category(category));
         let trailing = if is_category { "›" } else { item.shortcut };
         let action = item.action;
         let enabled = item.enabled;
-        let focused = selected == Some(action) && enabled;
+        let selected = popup.selected == Some(action) && enabled;
+        let focused = selected && popup.keyboard_focus;
         let label = row![
-            text(item.label).size(12),
+            text(item.label).size(11),
             Space::new().width(Fill),
-            text(trailing).size(11).color(theme::SECONDARY),
+            text(trailing).size(11).color(if enabled {
+                theme::SECONDARY
+            } else {
+                theme::MUTED
+            }),
         ]
         .align_y(Alignment::Center);
-        let button = button(label)
-            .padding([0, 8])
+        let button = button(container(label).center_y(Fill))
+            .padding([0, 6])
             .width(Fill)
             .height(ROW_HEIGHT)
             .on_press_maybe(enabled.then_some(Message::MenuChoose(action)))
-            .style(move |_, status| theme::menu_item(focused, parent, status));
+            .style(move |_, status| theme::menu_item(selected, focused, parent, status));
         rows = if enabled {
             rows.push(mouse_area(button).on_enter(Message::MenuHover(action)))
         } else {

@@ -7,6 +7,8 @@ mod ui;
 pub fn run() -> iced::Result {
     iced::application(app::App::boot, app::App::update, ui::view)
         .title("mono.notepad")
+        .font(include_bytes!("../assets/fonts/Figtree-Regular.ttf").as_slice())
+        .default_font(iced::Font::with_name("Figtree"))
         .window(iced::window::Settings {
             size: iced::Size::new(1000.0, 700.0),
             min_size: Some(iced::Size::new(480.0, 320.0)),

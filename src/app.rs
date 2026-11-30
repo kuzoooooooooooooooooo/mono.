@@ -36,8 +36,6 @@ pub enum Command {
     Dismiss,
     About,
     NextTab(bool),
-    Minimize,
-    Maximize,
     CloseWindow,
 }
 
@@ -229,10 +227,10 @@ impl App {
 
         match message {
             Message::Command(command) => self.command(command),
-            Message::ToggleMenu => self.toggle_menu(),
+            Message::ToggleMenu => self.toggle_menu(false),
             Message::MenuKey(key) => self.navigate_menu(key),
-            Message::MenuHover(action) => self.hover_menu(action),
-            Message::MenuChoose(action) => self.choose_menu(action),
+            Message::MenuHover(action) => self.select_menu_item(action, false),
+            Message::MenuChoose(action) => self.choose_menu(action, false),
             Message::TabMenu(id, x) => {
                 if self.tab_index(id).is_some() {
                     self.popup = Some(Popup::tab(id, x));
@@ -330,8 +328,6 @@ impl App {
                 };
                 self.activate(index);
             }
-            Command::Minimize => return self.window_control(WindowControl::Minimize),
-            Command::Maximize => return self.window_control(WindowControl::Maximize),
             Command::CloseWindow => return self.window_control(WindowControl::Close),
             Command::About => {
                 self.prompt = Some(Prompt::About);
@@ -909,7 +905,12 @@ mod tab_tests {
     #[test]
     fn menu_keyboard_skips_disabled_items_and_opens_about() {
         let mut app = tabs(1);
+        let _ = app.update(Message::ToggleMenu);
+        let _ = app.update(Message::MenuHover(MenuAction::Category(Category::File)));
+        assert!(!app.popup.unwrap().keyboard_focus);
+        let _ = app.update(Message::DismissPopup);
         let _ = app.update(Message::MenuKey(MenuKey::Open));
+        assert!(app.popup.unwrap().keyboard_focus);
         let _ = app.update(Message::MenuKey(MenuKey::Next(false)));
         let _ = app.update(Message::MenuKey(MenuKey::Right));
         assert_eq!(

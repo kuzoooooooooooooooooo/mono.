@@ -50,7 +50,7 @@ jobs:
         working-directory: ${{ runner.temp }}\mono-notepad-src
         run: |
           New-Item -ItemType Directory -Force -Path dist
-          Copy-Item target/release/mono-notepad.exe, THIRD_PARTY_NOTICES.txt -Destination dist
+          Copy-Item target/release/mono-notepad.exe, THIRD_PARTY_NOTICES.txt, assets/fonts/OFL-Figtree.txt -Destination dist
 
       - name: Upload Windows executable
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

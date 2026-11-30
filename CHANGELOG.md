@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.2.1
+
+- Embedded Figtree Regular for the UI and included its upstream license.
+- Refined the near-black palette and tightened both menus with flat hover states and a distinct keyboard focus outline.
+- Removed Minimize and Maximize from View. The title bar retains its window controls.
+
 ## 0.1.0-alpha.2
 
 - Unified the application menu, tabs, and window controls in a 36 px near-black title bar.
