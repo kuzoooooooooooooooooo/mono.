@@ -126,7 +126,6 @@ fn select<'a, T: ToString + Copy + PartialEq + 'a>(
     .text_size(12)
     .padding([4, 8])
     .width(148)
-    .menu_height(172)
     .style(move |scheme, status| {
         let mut style = theme::dropdown(scheme, status);
         if focused {
