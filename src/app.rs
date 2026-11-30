@@ -2,6 +2,7 @@ mod menu;
 mod motion;
 
 pub use menu::*;
+pub use motion::Panel;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,8 @@ pub enum Message {
     CloseWindow(window::Id),
     Confirm(Choice),
     Preference(PreferenceChange),
+    DropdownState(SettingsField, bool),
+    DropdownSelect(SettingsField, PreferenceChange),
     SystemAppearance(bool),
     AnimationFrame(Instant),
 }
@@ -237,17 +240,24 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let had_dialog = self.prompt.is_some();
+        let before_popup = self.popup;
+        let had_animations = self.preferences.animations;
         let task = self.update_inner(message);
         if !self.preferences.animations {
             self.motion = Motion::default();
         } else {
+            let now = Instant::now();
+            self.motion.popup.reconcile(before_popup, self.popup, now);
+            if !had_animations && matches!(self.prompt, Some(Prompt::Settings(_))) {
+                self.motion.enable_toggle(now);
+            }
             if self.popup.is_none_or(|popup| popup.keyboard_focus) {
                 self.motion.clear_hover();
             }
             if self.prompt.is_none() {
                 self.motion.clear_dialog();
             } else if !had_dialog {
-                self.motion.open_dialog(Instant::now());
+                self.motion.open_dialog(now);
             }
         }
         task
@@ -288,7 +298,22 @@ impl App {
         }
         if self.prompt.is_some() {
             return match message {
-                Message::Preference(change) if matches!(self.prompt, Some(Prompt::Settings(_))) => {
+                Message::DropdownState(field, open)
+                    if matches!(self.prompt, Some(Prompt::Settings(_))) =>
+                {
+                    if self.preferences.animations {
+                        self.motion.dropdown(field, open, Instant::now());
+                    }
+                    Task::none()
+                }
+                Message::Preference(change) | Message::DropdownSelect(_, change)
+                    if matches!(self.prompt, Some(Prompt::Settings(_))) =>
+                {
+                    if let Message::DropdownSelect(field, _) = message
+                        && self.preferences.animations
+                    {
+                        self.motion.dropdown(field, false, Instant::now());
+                    }
                     self.prompt = Some(Prompt::Settings(None));
                     self.update_preferences(change);
                     Task::none()
@@ -323,8 +348,8 @@ impl App {
             }
             Message::MenuChoose(action) => self.choose_menu(action, false),
             Message::TabMenu(id, x) => {
-                if self.tab_index(id).is_some() {
-                    self.popup = Some(Popup::tab(id, x));
+                if let Some(popup) = self.tab_popup(id, x) {
+                    self.popup = Some(popup);
                 }
                 Task::none()
             }
@@ -364,6 +389,8 @@ impl App {
             | Message::WindowChanged(..)
             | Message::Maximized(_)
             | Message::Preference(_)
+            | Message::DropdownState(..)
+            | Message::DropdownSelect(..)
             | Message::SystemAppearance(_)
             | Message::AnimationFrame(_)
             | Message::TabScrolled(_) => Task::none(),
@@ -1121,6 +1148,63 @@ mod tab_tests {
 mod appearance_tests {
     use super::*;
     use iced::widget::text_editor::Motion as CursorMotion;
+
+    #[test]
+    fn closing_menu_remains_visible_but_commands_and_typing_follow_live_state() {
+        use std::time::Duration;
+
+        let mut app = App::with_preferences(Preferences::default(), None);
+        let _ = app.update(Message::MenuKey(MenuKey::Open));
+        let _ = app.update(Message::MenuKey(MenuKey::Right));
+        let _ = app.update(Message::AnimationFrame(
+            Instant::now() + Duration::from_millis(120),
+        ));
+        let _ = app.update(Message::DismissPopup);
+        assert!(app.popup.is_none());
+        assert_eq!(app.motion.popup.departures(Instant::now()).count(), 2);
+
+        let _ = app.update(Message::MenuChoose(MenuAction::Command(Command::New)));
+        let _ = app.update(Message::Editor(Action::Edit(Edit::Insert('x'))));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.document().bytes(), b"x");
+
+        let _ = app.update(Message::AnimationFrame(
+            Instant::now() + Duration::from_millis(60),
+        ));
+        assert!(!app.motion.is_active());
+    }
+
+    #[test]
+    fn turning_motion_off_clears_departing_menus_and_dropdown_transitions() {
+        use std::time::Duration;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = App::with_preferences(
+            Preferences::default(),
+            Some(folder.path().join("preferences.conf")),
+        );
+        let _ = app.update(Message::ToggleMenu);
+        let _ = app.update(Message::AnimationFrame(
+            Instant::now() + Duration::from_millis(100),
+        ));
+        let _ = app.update(Message::Command(Command::Settings));
+        let opened = Instant::now();
+        let _ = app.update(Message::DropdownState(SettingsField::Theme, true));
+        assert!(
+            app.motion
+                .dropdown_opacity(SettingsField::Theme, opened + Duration::from_millis(40))
+                < 1.0
+        );
+        let _ = app.update(Message::DropdownState(SettingsField::Theme, false));
+        let _ = app.update(Message::Preference(PreferenceChange::Animations(false)));
+        assert!(!app.motion.is_active());
+        assert!(app.motion.popup.departures(Instant::now()).next().is_none());
+        assert_eq!(
+            app.motion
+                .dropdown_opacity(SettingsField::Theme, Instant::now()),
+            1.0
+        );
+    }
 
     #[test]
     fn changing_preferences_preserves_the_document_and_cancels_motion() {

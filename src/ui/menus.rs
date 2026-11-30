@@ -1,9 +1,12 @@
 use iced::widget::{
     Space, button, column, container, mouse_area, opaque, responsive, row, stack, text,
 };
-use iced::{Alignment, Element, Fill, Padding};
+use iced::{Alignment, Element, Fill, Padding, Size};
+use std::time::Instant;
 
-use crate::app::{App, Category, MenuAction, MenuItem, Message, Popup, PopupKind, categories};
+use crate::app::{
+    App, Category, MenuAction, MenuItem, Message, Panel, Popup, PopupKind, categories,
+};
 use crate::theme;
 
 const TOP: f32 = super::chrome::HEIGHT + 1.0;
@@ -14,47 +17,86 @@ const ROW_HEIGHT: f32 = 22.0;
 const ROW_GAP: f32 = 2.0;
 const PANEL_PADDING: f32 = 3.0;
 
-pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
+pub fn overlay(app: &App) -> Element<'_, Message> {
     responsive(move |size| {
-        let backdrop = mouse_area(Space::new().width(Fill).height(Fill))
-            .on_press(Message::DismissPopup)
-            .on_right_press(Message::DismissPopup)
-            .on_middle_press(Message::DismissPopup);
-        let mut layers = stack![backdrop];
-        match popup.kind {
-            PopupKind::Main { category } => {
-                layers = layers.push(position(
-                    panel(app, categories(), ROOT_WIDTH, popup, category),
-                    INSET,
-                    TOP,
-                ));
-                if let Some(category) = category {
-                    let items = app.commands(category);
-                    let top = TOP + PANEL_PADDING + category as u8 as f32 * (ROW_HEIGHT + ROW_GAP);
-                    let max_top = size.height - items.len() as f32 * (ROW_HEIGHT + ROW_GAP)
-                        + ROW_GAP
-                        - 2.0 * PANEL_PADDING
-                        - INSET;
-                    layers = layers.push(position(
-                        panel(app, items, MENU_WIDTH, popup, None),
-                        INSET + ROOT_WIDTH - 2.0,
-                        top.min(max_top).max(INSET),
-                    ));
+        let now = Instant::now();
+        let mut layers = stack![Space::new().width(Fill).height(Fill)];
+        if app.popup.is_some() {
+            layers = layers.push(
+                mouse_area(Space::new().width(Fill).height(Fill))
+                    .on_press(Message::DismissPopup)
+                    .on_right_press(Message::DismissPopup)
+                    .on_middle_press(Message::DismissPopup),
+            );
+        }
+        for (kind, previous, opacity) in app.motion.popup.departures(now) {
+            layers = layers.push(surface(app, kind, previous, size, opacity, false));
+        }
+        if let Some(popup) = app.popup {
+            match popup.kind {
+                PopupKind::Main { category } => {
+                    let opacity = app.motion.popup.opacity(Panel::Main, now);
+                    layers = layers.push(surface(app, Panel::Main, popup, size, opacity, true));
+                    if let Some(category) = category {
+                        let kind = Panel::Submenu(category);
+                        let opacity = app.motion.popup.opacity(kind, now);
+                        layers = layers.push(surface(app, kind, popup, size, opacity, true));
+                    }
                 }
-            }
-            PopupKind::Tab { id, x } => {
-                let items = app.tab_items(id);
-                let left = x.clamp(INSET, (size.width - MENU_WIDTH - INSET).max(INSET));
-                layers = layers.push(position(
-                    panel(app, items, MENU_WIDTH, popup, None),
-                    left,
-                    TOP,
-                ));
+                PopupKind::Tab { id, .. } => {
+                    let kind = Panel::Context(id);
+                    let opacity = app.motion.popup.opacity(kind, now);
+                    layers = layers.push(surface(app, kind, popup, size, opacity, true));
+                }
             }
         }
         layers.into()
     })
     .into()
+}
+
+fn surface(
+    app: &App,
+    kind: Panel,
+    popup: Popup,
+    size: Size,
+    opacity: f32,
+    interactive: bool,
+) -> Element<'_, Message> {
+    let (items, width, x, y, category) = match kind {
+        Panel::Main => {
+            let PopupKind::Main { category } = popup.kind else {
+                unreachable!()
+            };
+            (categories().into(), ROOT_WIDTH, INSET, TOP, category)
+        }
+        Panel::Submenu(category) => {
+            let items = app.commands(category);
+            let y = TOP + PANEL_PADDING + category as u8 as f32 * (ROW_HEIGHT + ROW_GAP);
+            let max_top = size.height - items.len() as f32 * (ROW_HEIGHT + ROW_GAP) + ROW_GAP
+                - 2.0 * PANEL_PADDING
+                - INSET;
+            (
+                items,
+                MENU_WIDTH,
+                INSET + ROOT_WIDTH - 2.0,
+                y.min(max_top).max(INSET),
+                None,
+            )
+        }
+        Panel::Context(_) => {
+            let PopupKind::Tab {
+                x, availability, ..
+            } = popup.kind
+            else {
+                unreachable!()
+            };
+            let x = x.clamp(INSET, (size.width - MENU_WIDTH - INSET).max(INSET));
+            (availability.items(), MENU_WIDTH, x, TOP, None)
+        }
+    };
+    let surface = panel(app, items, width, popup, category, opacity, interactive);
+    position(surface, x, y)
 }
 
 fn position(element: Element<'_, Message>, left: f32, top: f32) -> Element<'_, Message> {
@@ -73,11 +115,13 @@ fn panel<'a>(
     width: f32,
     popup: Popup,
     category: Option<Category>,
+    opacity: f32,
+    interactive: bool,
 ) -> Element<'a, Message> {
     let mut rows = column![].width(Fill).spacing(ROW_GAP);
     for item in items {
         if item.separator_before {
-            rows = rows.push(container(super::divider()).padding([1, 5]));
+            rows = rows.push(container(super::divider_at_opacity(opacity)).padding([1, 5]));
         }
         let is_category = matches!(item.action, MenuAction::Category(_));
         let parent = category.is_some_and(|category| item.action == MenuAction::Category(category));
@@ -88,35 +132,52 @@ fn panel<'a>(
         let focused = selected && popup.keyboard_focus;
         let weight = app.motion.menu_weight(action, std::time::Instant::now());
         let label = row![
-            text(item.label).size(11),
+            text(item.label).size(11).line_height(theme::UI_LINE_HEIGHT),
             Space::new().width(Fill),
-            text(trailing).size(11).style(move |scheme| text::Style {
-                color: Some(if enabled {
-                    theme::tokens(scheme).secondary
-                } else {
-                    theme::tokens(scheme).muted
+            text(trailing)
+                .size(11)
+                .line_height(theme::UI_LINE_HEIGHT)
+                .style(move |scheme| text::Style {
+                    color: Some(theme::fade_color(
+                        if enabled {
+                            theme::small_secondary(scheme)
+                        } else {
+                            theme::tokens(scheme).muted
+                        },
+                        opacity
+                    )),
                 }),
-            }),
         ]
         .align_y(Alignment::Center);
         let button = button(container(label).center_y(Fill))
             .padding([0, 6])
             .width(Fill)
             .height(ROW_HEIGHT)
-            .on_press_maybe(enabled.then_some(Message::MenuChoose(action)))
+            .on_press_maybe((interactive && enabled).then_some(Message::MenuChoose(action)))
             .style(move |scheme, status| {
-                theme::menu_item(scheme, selected, weight, focused, parent, status)
+                let status = if !interactive && enabled {
+                    button::Status::Active
+                } else {
+                    status
+                };
+                theme::fade_button(
+                    theme::menu_item(scheme, selected, weight, focused, parent, status),
+                    opacity,
+                )
             });
-        rows = if enabled {
+        rows = if interactive && enabled {
             rows.push(mouse_area(button).on_enter(Message::MenuHover(action)))
         } else {
             rows.push(button)
         };
     }
-    opaque(
-        container(rows)
-            .width(width)
-            .padding(PANEL_PADDING)
-            .style(theme::panel),
-    )
+    let content = container(rows)
+        .width(width)
+        .padding(PANEL_PADDING)
+        .style(move |scheme| theme::popup_panel(scheme, opacity));
+    if interactive {
+        opaque(content)
+    } else {
+        content.into()
+    }
 }

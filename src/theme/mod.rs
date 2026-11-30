@@ -4,6 +4,8 @@ use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, scrollable, text_editor, toggler};
 use iced::{Background, Border, Color, Theme, color};
 
+pub const UI_LINE_HEIGHT: iced::Pixels = iced::Pixels(16.0);
+
 #[derive(Clone, Copy)]
 pub struct Tokens {
     pub chrome: Color,
@@ -107,11 +109,39 @@ pub fn editor_style(theme: &Theme, _: text_editor::Status) -> text_editor::Style
     }
 }
 
+pub fn small_secondary(theme: &Theme) -> Color {
+    if theme.extended_palette().is_dark {
+        color!(0x949494)
+    } else {
+        LIGHT.secondary
+    }
+}
+
+pub fn fade_color(color: Color, opacity: f32) -> Color {
+    Color {
+        a: color.a * opacity,
+        ..color
+    }
+}
+
+pub fn fade_button(mut style: button::Style, opacity: f32) -> button::Style {
+    if let Some(Background::Color(background)) = style.background {
+        style.background = Some(fade_color(background, opacity).into());
+    }
+    style.border.color = fade_color(style.border.color, opacity);
+    style.text_color = fade_color(style.text_color, opacity);
+    style
+}
+
 pub fn panel(theme: &Theme) -> container::Style {
+    popup_panel(theme, 1.0)
+}
+
+pub fn popup_panel(theme: &Theme, opacity: f32) -> container::Style {
     let colors = tokens(theme);
     container::Style::default()
-        .background(colors.menu)
-        .border(outline(colors.border, 6.0))
+        .background(fade_color(colors.menu, opacity))
+        .border(outline(fade_color(colors.border, opacity), 6.0))
 }
 
 pub fn tab(theme: &Theme, active_weight: f32, context: bool) -> container::Style {
@@ -237,7 +267,7 @@ pub fn action(theme: &Theme, primary: bool, status: button::Status) -> button::S
     style
 }
 
-pub fn dropdown(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+pub fn dropdown(theme: &Theme, status: pick_list::Status, closing: f32) -> pick_list::Style {
     let colors = tokens(theme);
     let active = matches!(
         status,
@@ -247,24 +277,36 @@ pub fn dropdown(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
         text_color: colors.primary,
         placeholder_color: colors.muted,
         handle_color: colors.secondary,
-        background: if active { colors.hover } else { colors.editor }.into(),
-        border: outline(if active { colors.accent } else { colors.border }, 4.0),
+        background: if active {
+            colors.hover
+        } else {
+            blend(colors.editor, colors.hover, closing)
+        }
+        .into(),
+        border: outline(
+            if active {
+                colors.accent
+            } else {
+                blend(colors.border, colors.accent, closing)
+            },
+            4.0,
+        ),
     }
 }
 
-pub fn dropdown_menu(theme: &Theme) -> menu::Style {
+pub fn dropdown_menu(theme: &Theme, opacity: f32) -> menu::Style {
     let colors = tokens(theme);
     menu::Style {
-        background: colors.menu.into(),
-        border: outline(colors.border, 6.0),
-        text_color: colors.primary,
-        selected_text_color: colors.primary,
-        selected_background: colors.hover.into(),
+        background: fade_color(colors.menu, opacity).into(),
+        border: outline(fade_color(colors.border, opacity), 6.0),
+        text_color: fade_color(colors.primary, opacity),
+        selected_text_color: fade_color(colors.primary, opacity),
+        selected_background: fade_color(colors.hover, opacity).into(),
         shadow: Default::default(),
     }
 }
 
-pub fn toggle(theme: &Theme, status: toggler::Status) -> toggler::Style {
+pub fn toggle(theme: &Theme, status: toggler::Status, weight: f32) -> toggler::Style {
     let colors = tokens(theme);
     let (enabled, hover) = match status {
         toggler::Status::Active { is_toggled } | toggler::Status::Disabled { is_toggled } => {
@@ -273,11 +315,16 @@ pub fn toggle(theme: &Theme, status: toggler::Status) -> toggler::Style {
         toggler::Status::Hovered { is_toggled } => (is_toggled, true),
     };
     let mut style = toggler::default(theme, status);
-    style.background = if enabled { colors.accent } else { colors.hover }.into();
+    style.background = if enabled {
+        blend(colors.hover, colors.accent, weight)
+    } else {
+        colors.hover
+    }
+    .into();
     style.background_border_color = if hover { colors.accent } else { colors.border };
     style.background_border_width = 1.0;
     style.foreground = if enabled {
-        colors.on_accent
+        blend(colors.secondary, colors.on_accent, weight)
     } else {
         colors.secondary
     }

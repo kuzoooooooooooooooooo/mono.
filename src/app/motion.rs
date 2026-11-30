@@ -1,6 +1,12 @@
+mod popup;
+
+pub use popup::Panel;
+use popup::PopupMotion;
+
 use std::time::{Duration, Instant};
 
 use super::MenuAction;
+use crate::preferences::SettingsField;
 
 const EMPHASIS_MS: u64 = 80;
 const SCRIM_MS: u64 = 120;
@@ -10,6 +16,36 @@ pub struct Motion {
     tab: Option<TabFade>,
     hover: Option<(MenuAction, Instant)>,
     scrim: Option<Instant>,
+    pub popup: PopupMotion,
+    dropdown: Option<(SettingsField, bool, Fade)>,
+    toggle: Option<Fade>,
+}
+
+#[derive(Clone, Copy)]
+struct Fade {
+    from: f32,
+    to: f32,
+    started: Instant,
+    duration_ms: u64,
+}
+
+impl Fade {
+    fn new(from: f32, to: f32, started: Instant, duration_ms: u64) -> Self {
+        Self {
+            from,
+            to,
+            started,
+            duration_ms,
+        }
+    }
+
+    fn value(self, now: Instant) -> f32 {
+        self.from + (self.to - self.from) * progress(self.started, now, self.duration_ms)
+    }
+
+    fn finished(self, now: Instant) -> bool {
+        progress(self.started, now, self.duration_ms) >= 1.0
+    }
 }
 
 struct TabFade {
@@ -22,7 +58,12 @@ struct TabFade {
 
 impl Motion {
     pub fn is_active(&self) -> bool {
-        self.tab.is_some() || self.hover.is_some() || self.scrim.is_some()
+        self.tab.is_some()
+            || self.hover.is_some()
+            || self.scrim.is_some()
+            || self.popup.is_active()
+            || self.dropdown.is_some()
+            || self.toggle.is_some()
     }
 
     pub fn switch_tab(&mut self, from: u64, to: u64, at: Instant) {
@@ -72,6 +113,47 @@ impl Motion {
 
     pub fn clear_dialog(&mut self) {
         self.scrim = None;
+        self.dropdown = None;
+        self.toggle = None;
+    }
+
+    pub fn dropdown(&mut self, field: SettingsField, open: bool, now: Instant) {
+        let from = self
+            .dropdown
+            .filter(|(active, _, _)| *active == field)
+            .map_or(if open { 0.0 } else { 1.0 }, |(_, _, fade)| fade.value(now));
+        let target = f32::from(u8::from(open));
+        if from != target {
+            self.dropdown = Some((
+                field,
+                open,
+                Fade::new(from, target, now, if open { 80 } else { 60 }),
+            ));
+        } else {
+            self.dropdown = None;
+        }
+    }
+
+    pub fn dropdown_opacity(&self, field: SettingsField, now: Instant) -> f32 {
+        match self.dropdown {
+            Some((active, true, fade)) if active == field => fade.value(now),
+            _ => 1.0,
+        }
+    }
+
+    pub fn dropdown_closing_weight(&self, field: SettingsField, now: Instant) -> f32 {
+        match self.dropdown {
+            Some((active, false, fade)) if active == field => fade.value(now),
+            _ => 0.0,
+        }
+    }
+
+    pub fn enable_toggle(&mut self, now: Instant) {
+        self.toggle = Some(Fade::new(0.0, 1.0, now, 100));
+    }
+
+    pub fn toggle_weight(&self, now: Instant) -> f32 {
+        self.toggle.map_or(1.0, |fade| fade.value(now))
     }
 
     pub fn scrim_weight(&self, at: Instant) -> f32 {
@@ -80,6 +162,13 @@ impl Motion {
     }
 
     pub fn advance(&mut self, at: Instant) {
+        self.popup.advance(at);
+        if self.dropdown.is_some_and(|(_, _, fade)| fade.finished(at)) {
+            self.dropdown = None;
+        }
+        if self.toggle.is_some_and(|fade| fade.finished(at)) {
+            self.toggle = None;
+        }
         let finished = |started, duration| progress(started, at, duration) >= 1.0;
         if self
             .tab

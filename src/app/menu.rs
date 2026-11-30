@@ -55,8 +55,14 @@ pub enum MenuKey {
 
 #[derive(Debug, Clone, Copy)]
 pub enum PopupKind {
-    Main { category: Option<Category> },
-    Tab { id: u64, x: f32 },
+    Main {
+        category: Option<Category>,
+    },
+    Tab {
+        id: u64,
+        x: f32,
+        availability: TabAvailability,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,13 +72,32 @@ pub struct Popup {
     pub keyboard_focus: bool,
 }
 
-impl Popup {
-    pub fn tab(id: u64, x: f32) -> Self {
-        Self {
-            kind: PopupKind::Tab { id, x },
-            selected: None,
-            keyboard_focus: false,
-        }
+#[derive(Debug, Clone, Copy)]
+pub struct TabAvailability {
+    left: bool,
+    right: bool,
+    has_path: bool,
+}
+
+impl TabAvailability {
+    pub fn items(self) -> Vec<MenuItem> {
+        let item =
+            |label, action, enabled| MenuItem::new(label, "", MenuAction::Tab(action), enabled);
+        let mut copy_path = item("Copy file path", TabAction::CopyPath, self.has_path);
+        copy_path.separator_before = true;
+        vec![
+            item("Close tab", TabAction::Close, true),
+            item(
+                "Close other tabs",
+                TabAction::Others,
+                self.left || self.right,
+            ),
+            item("Close tabs to the left", TabAction::Left, self.left),
+            item("Close tabs to the right", TabAction::Right, self.right),
+            item("Close all tabs", TabAction::All, true),
+            copy_path,
+            item("Reveal in File Explorer", TabAction::Reveal, self.has_path),
+        ]
     }
 }
 
@@ -163,28 +188,30 @@ impl App {
         }
     }
 
+    fn tab_availability(&self, id: u64) -> Option<TabAvailability> {
+        let index = self.tab_index(id)?;
+        Some(TabAvailability {
+            left: index > 0,
+            right: index + 1 < self.tabs.len(),
+            has_path: self.tabs[index].document.path().is_some(),
+        })
+    }
+
     pub fn tab_items(&self, id: u64) -> Vec<MenuItem> {
-        let Some(index) = self.tab_index(id) else {
-            return Vec::new();
-        };
-        let has_path = self.tabs[index].document.path().is_some();
-        let item =
-            |label, action, enabled| MenuItem::new(label, "", MenuAction::Tab(action), enabled);
-        let mut copy_path = item("Copy file path", TabAction::CopyPath, has_path);
-        copy_path.separator_before = true;
-        vec![
-            item("Close tab", TabAction::Close, true),
-            item("Close other tabs", TabAction::Others, self.tabs.len() > 1),
-            item("Close tabs to the left", TabAction::Left, index > 0),
-            item(
-                "Close tabs to the right",
-                TabAction::Right,
-                index + 1 < self.tabs.len(),
-            ),
-            item("Close all tabs", TabAction::All, true),
-            copy_path,
-            item("Reveal in File Explorer", TabAction::Reveal, has_path),
-        ]
+        self.tab_availability(id)
+            .map_or_else(Vec::new, TabAvailability::items)
+    }
+
+    pub(super) fn tab_popup(&self, id: u64, x: f32) -> Option<Popup> {
+        Some(Popup {
+            kind: PopupKind::Tab {
+                id,
+                x,
+                availability: self.tab_availability(id)?,
+            },
+            selected: None,
+            keyboard_focus: false,
+        })
     }
 
     pub(super) fn toggle_menu(&mut self, keyboard_focus: bool) -> Task<Message> {
@@ -268,7 +295,7 @@ impl App {
                 let tab_left: f32 = self.tabs[..self.active].iter().map(tab_extent).sum();
                 let strip_width = tab_strip_width(&self.tabs, self.size.width);
                 let x = TAB_LEFT + (tab_left - self.tab_scroll).clamp(0.0, strip_width);
-                self.popup = Some(Popup::tab(self.tabs[self.active].id, x));
+                self.popup = self.tab_popup(self.tabs[self.active].id, x);
                 if let Some(popup) = &mut self.popup {
                     popup.selected = Some(MenuAction::Tab(TabAction::Close));
                     popup.keyboard_focus = true;

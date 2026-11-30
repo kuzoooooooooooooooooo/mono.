@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.2.3
+
+- Added in-place fades for application, cascading, and tab-context menus, plus Settings dropdown and toggle feedback.
+- Removed the Settings footer and refined small-label contrast and line height.
+- Documented the Windows DPI investigation and the stable file-association roadmap.
+
 ## 0.1.0-alpha.2.2
 
 - Simplified tabs to the title, dirty indicator, and close control.

@@ -22,14 +22,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !app.maximized && app.notice().is_none() && app.popup.is_none() {
         layout = layout.push(chrome::InputRegion::Frame.element());
     }
+    if app.popup.is_some()
+        || app
+            .motion
+            .popup
+            .departures(std::time::Instant::now())
+            .next()
+            .is_some()
+    {
+        layout = layout.push(menus::overlay(app));
+    }
     if let Some(notice) = app.notice() {
         let dialog = match notice {
             Notice::Settings(field) => settings::dialog(app, field),
             notice => prompt(app, notice),
         };
         layout = layout.push(dialog_overlay(app, dialog));
-    } else if let Some(popup) = app.popup {
-        layout = layout.push(menus::overlay(app, popup));
     }
     layout.into()
 }
@@ -162,10 +170,17 @@ fn status(app: &App) -> Element<'_, Message> {
 }
 
 fn divider() -> iced::widget::Container<'static, Message> {
+    divider_at_opacity(1.0)
+}
+
+fn divider_at_opacity(opacity: f32) -> iced::widget::Container<'static, Message> {
     container(Space::new())
         .width(Fill)
         .height(1)
-        .style(|scheme| container::Style::default().background(theme::tokens(scheme).border))
+        .style(move |scheme| {
+            container::Style::default()
+                .background(theme::fade_color(theme::tokens(scheme).border, opacity))
+        })
 }
 
 fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {

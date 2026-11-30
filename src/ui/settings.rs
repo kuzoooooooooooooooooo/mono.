@@ -1,5 +1,6 @@
 use iced::widget::{Space, button, column, container, pick_list, row, text, toggler};
 use iced::{Alignment, Element, Fill};
+use std::time::Instant;
 
 use crate::app::{App, Choice, Message};
 use crate::preferences::{EditorFont, PreferenceChange, SettingsField, ThemeMode};
@@ -9,20 +10,26 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
     use SettingsField::*;
 
     let prefs = app.preferences;
+    let now = Instant::now();
     let theme_picker = select(
+        app,
+        Theme,
         &ThemeMode::OPTIONS[..],
         prefs.theme,
         PreferenceChange::Theme,
         focus == Some(Theme),
     );
 
+    let toggle_weight = app.motion.toggle_weight(now);
     let animate = row![
-        text(if prefs.animations { "On" } else { "Off" }).size(12),
+        text(if prefs.animations { "On" } else { "Off" })
+            .size(12)
+            .line_height(theme::UI_LINE_HEIGHT),
         toggler(prefs.animations)
             .size(16)
             .on_toggle(|value| Message::Preference(PreferenceChange::Animations(value)))
             .style(move |scheme, status| {
-                let mut style = theme::toggle(scheme, status);
+                let mut style = theme::toggle(scheme, status, toggle_weight);
                 if focus == Some(Animations) {
                     style.background_border_color = theme::tokens(scheme).accent;
                 }
@@ -33,19 +40,23 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let font = select(
+        app,
+        Font,
         EditorFont::available(),
         prefs.editor_font.effective(),
         PreferenceChange::Font,
         focus == Some(Font),
     );
     let font_size = select(
+        app,
+        FontSize,
         &crate::preferences::FontSize::OPTIONS[..],
         prefs.font_size,
         PreferenceChange::FontSize,
         focus == Some(FontSize),
     );
 
-    let close = button(text("Close").size(12))
+    let close = button(text("Close").size(12).line_height(theme::UI_LINE_HEIGHT))
         .padding([4, 10])
         .on_press(Message::Confirm(Choice::Cancel))
         .style(move |scheme, status| {
@@ -56,11 +67,6 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
             style
         });
 
-    let footer = row![
-        secondary("Preferences stored locally."),
-        Space::new().width(Fill),
-        secondary(env!("CARGO_PKG_VERSION")),
-    ];
     let mut content = column![
         row![text("Settings").size(18), Space::new().width(Fill), close].align_y(Alignment::Center),
         column![
@@ -80,8 +86,6 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
             field("Font size", None, font_size),
         ]
         .spacing(6),
-        super::divider(),
-        footer,
     ]
     .spacing(12);
     if let Some(error) = &app.preferences_error {
@@ -99,7 +103,7 @@ fn field<'a>(
     description: Option<&'a str>,
     control: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let mut labels = column![text(label).size(12)].spacing(2);
+    let mut labels = column![text(label).size(12).line_height(theme::UI_LINE_HEIGHT)].spacing(2);
     if let Some(description) = description {
         labels = labels.push(secondary(description));
     }
@@ -109,30 +113,41 @@ fn field<'a>(
 }
 
 fn secondary(label: &str) -> iced::widget::Text<'_> {
-    text(label).size(11).style(|scheme| text::Style {
-        color: Some(theme::tokens(scheme).secondary),
-    })
+    text(label)
+        .size(11)
+        .line_height(theme::UI_LINE_HEIGHT)
+        .style(|scheme| text::Style {
+            color: Some(theme::small_secondary(scheme)),
+        })
 }
 
 fn select<'a, T: ToString + Copy + PartialEq + 'a>(
+    app: &App,
+    field: SettingsField,
     options: &'a [T],
     value: T,
     change: fn(T) -> PreferenceChange,
     focused: bool,
 ) -> Element<'a, Message> {
+    let now = Instant::now();
+    let opacity = app.motion.dropdown_opacity(field, now);
+    let closing = app.motion.dropdown_closing_weight(field, now);
     pick_list(options, Some(value), move |value| {
-        Message::Preference(change(value))
+        Message::DropdownSelect(field, change(value))
     })
+    .on_open(Message::DropdownState(field, true))
+    .on_close(Message::DropdownState(field, false))
     .text_size(12)
+    .text_line_height(theme::UI_LINE_HEIGHT)
     .padding([4, 8])
     .width(148)
     .style(move |scheme, status| {
-        let mut style = theme::dropdown(scheme, status);
+        let mut style = theme::dropdown(scheme, status, closing);
         if focused {
             style.border.color = theme::tokens(scheme).accent;
         }
         style
     })
-    .menu_style(theme::dropdown_menu)
+    .menu_style(move |scheme| theme::dropdown_menu(scheme, opacity))
     .into()
 }

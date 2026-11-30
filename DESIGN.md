@@ -31,9 +31,23 @@ The local app mark is an outlined document with a lavender line. The executable 
 
 ## Settings and motion
 
-File → Settings contains Appearance and Editor. Appearance uses the theme dropdown and a single animation switch. Editor uses font family and base size dropdowns. Changes apply immediately and the version sits in the footer. Tab or Up and Down select controls. Left and Right change values. Escape closes the dialog.
+File → Settings contains Appearance and Editor. Appearance uses the theme dropdown and a single animation switch. Editor uses font family and base size dropdowns. Changes apply immediately. Tab or Up and Down select controls. Left and Right change values. Escape closes the dialog. Settings ends after the last editor preference, with an inline error only if saving fails. Keep the footer absent unless the owner requests it. Help → About mono.notepad carries the version.
 
-Animate active tab fills and menu hover fills over 80 ms. The dialog surface and controls appear immediately, and its scrim fades in over 120 ms. Preserve the keyboard outline throughout a transition. The Animations switch cancels scheduled transitions when disabled. Menu opening and closing, whole-dialog fades, the toggle itself, and theme changes are instant. Editing and scrolling remain immediate.
+| Transition | Duration |
+| --- | --- |
+| Application and tab-context menu opening | 100 ms |
+| Cascading submenu and Settings dropdown opening | 80 ms |
+| Application, cascading, and tab-context menu closing | 60 ms |
+| Settings dropdown control settling after dismissal | 60 ms |
+| Active tab and menu hover fills | 80 ms |
+| Dialog scrim opening | 120 ms |
+| Animations switch color when enabled | 100 ms |
+
+Menu transitions fade the surface, borders, rows, and glyph alpha in place. They retain the existing layout and rasterization. The active menu accepts input immediately. A disappearing menu is draw-only. Reopening the same surface can resume from the current opacity. The Settings option list closes immediately because Iced removes its overlay on dismissal. The control settles separately. The toggle thumb changes position immediately, and switching animations off cancels all motion immediately. There is no offscreen text scaling or animation timer.
+
+## Small UI text
+
+Settings labels and descriptions, collapsed choices, and menu rows use a 16 logical px line height. It maps to whole physical line heights at 100%, 125%, 150%, and 200%. Existing 11 and 12 px font sizes stay in place. Small secondary text in Dark uses `#949494` for added contrast. This is a readability adjustment. The Windows screenshot alone does not identify the source of the reported softness.
 
 ## Visual reference and font license
 
