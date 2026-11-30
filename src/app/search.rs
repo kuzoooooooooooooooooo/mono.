@@ -82,9 +82,8 @@ impl App {
     }
 
     fn reveal_match(&mut self) {
-        if let Some(range) = self.search.results.active() {
-            let offset = range.start;
-            self.document_mut().reveal(offset);
+        if let Some(range) = self.search.results.active().cloned() {
+            self.document_mut().reveal(range);
         }
     }
 

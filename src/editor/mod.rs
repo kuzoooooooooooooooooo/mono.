@@ -89,10 +89,11 @@ impl Document {
             .with_editor_mut(|editor| editor.scroll_to(x, y));
     }
 
-    pub fn reveal(&mut self, offset: usize) {
-        let position = self.position_of(offset);
+    pub fn reveal(&mut self, range: Range<usize>) {
+        let start = self.position_of(range.start);
+        let end = self.position_of(range.end);
         self.content
-            .with_editor_mut(|editor| editor.reveal(position));
+            .with_editor_mut(|editor| editor.request_reveal(start, end));
     }
 
     pub fn goto_line(&mut self, input: &str) -> bool {
@@ -530,9 +531,25 @@ mod tests {
         let mut document = document(&("Київ ".repeat(400) + "match\n"));
         layout(&mut document, 200.0, 140.0, 15.0, Wrapping::None);
         let start = document.text().find("match").unwrap();
-        document.reveal(start);
+        let end = start + "match".len();
+        document.reveal(start..end);
         layout(&mut document, 200.0, 140.0, 15.0, Wrapping::None);
         assert!(document.viewport().offset.x > 1000.0);
+        document.content.with_editor(|editor| {
+            let line = editor.buffer().layout_runs().next().unwrap();
+            let view = editor.viewport();
+            let glyphs = line
+                .glyphs
+                .iter()
+                .filter(|glyph| (start..end).contains(&glyph.start));
+            let mut count = 0;
+            for glyph in glyphs {
+                assert!(glyph.x >= view.offset.x);
+                assert!(glyph.x + glyph.w <= view.offset.x + view.size.width + 0.01);
+                count += 1;
+            }
+            assert!(count >= 5);
+        });
         assert_eq!(document.cursor_position(), (1, 1));
         assert_eq!(document.revision(), 0);
         document

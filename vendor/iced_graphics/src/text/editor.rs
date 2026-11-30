@@ -30,7 +30,7 @@ struct Internal {
     topmost_line_changed: Option<usize>,
     version: text::Version,
     needs_shape: bool,
-    pending_reveal: Option<Position>,
+    pending_reveal: Option<(Position, Position)>,
     extents: Extents,
     render_id: Arc<()>,
     render_revision: u64,
@@ -127,44 +127,58 @@ impl Editor {
             .map(|(start, end)| (position(start), position(end)))
     }
 
-    /// Bring the given position into view on the next layout.
-    pub fn request_reveal(&mut self, position: Position) {
+    /// Reveal the range on the next layout without moving the editing cursor.
+    pub fn request_reveal(&mut self, start: Position, end: Position) {
         self.with_internal_mut(|internal| {
-            internal.pending_reveal = Some(position)
+            internal.pending_reveal = Some((start, end));
         });
     }
 
-    /// Bring a document position into view without moving the editing cursor.
-    pub fn reveal(&mut self, position: Position) {
+    fn reveal(&mut self, start: Position, end: Position) {
         let view = self.viewport();
-        if view.size.height <= 0.0 {
-            self.with_internal_mut(|internal| {
-                internal.pending_reveal = Some(position)
-            });
-            return;
-        }
         let mut fonts = text::font_system().write().expect("Write font system");
         self.with_internal_mut(|internal| {
             internal.pending_reveal = None;
             let buffer = buffer_mut_from_editor(&mut internal.editor);
             let mut scroll = buffer.scroll();
-            if position.line.abs_diff(scroll.line)
+            if start.line.abs_diff(scroll.line)
                 > (view.size.height / view.line_height) as usize + 1
             {
-                scroll.line = position.line;
+                scroll.line = start.line;
                 scroll.vertical = 0.0;
                 buffer.set_scroll(scroll);
             }
-            let cursor = cosmic_text::Cursor::new_with_affinity(
-                position.line,
-                position.column,
-                if position.column == 0 {
-                    cosmic_text::Affinity::After
-                } else {
-                    cosmic_text::Affinity::Before
-                },
+            let first = cosmic_text::Cursor::new_with_affinity(
+                start.line,
+                start.column,
+                cosmic_text::Affinity::After,
             );
-            buffer.shape_until_cursor(fonts.raw(), cursor, false);
+            buffer.shape_until_cursor(fonts.raw(), first, false);
+            if start != end && start.line == end.line {
+                let first_scroll = buffer.scroll();
+                let last = cosmic_text::Cursor::new_with_affinity(
+                    end.line,
+                    end.column,
+                    cosmic_text::Affinity::Before,
+                );
+                buffer.shape_until_cursor(fonts.raw(), last, false);
+                let horizontal = buffer.scroll().horizontal;
+                let first_is_visible = buffer.layout_runs().any(|run| {
+                    run.line_i == start.line
+                        && run.line_top + run.line_height > 0.0
+                        && run.line_top < view.size.height
+                        && caret_x(&run, first, horizontal, view.size.width)
+                            .is_some_and(|x| {
+                                (horizontal..=horizontal + view.size.width)
+                                    .contains(&x)
+                            })
+                });
+                if !first_is_visible {
+                    // When the full match exceeds the viewport, show its start.
+                    buffer.set_scroll(first_scroll);
+                    buffer.shape_until_scroll(fonts.raw(), false);
+                }
+            }
             internal.extents.observe_visible(buffer);
             let (width, _) = internal.extents.size(view.line_height);
             let mut scroll = buffer.scroll();
@@ -777,9 +791,9 @@ impl editor::Editor for Editor {
             }
         });
         if new_bounds.height > 0.0
-            && let Some(position) = self.internal().pending_reveal
+            && let Some((start, end)) = self.internal().pending_reveal
         {
-            self.reveal(position);
+            self.reveal(start, end);
         }
     }
 
