@@ -1,6 +1,6 @@
 # mono.notepad
 
-mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.4** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, Find and Replace, Go to Line, native-view scrollbars, and optional local session recovery.
+mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.4.1** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, Find and Replace, Go to Line, native-view scrollbars, and optional local session recovery.
 
 ## Download the Windows build
 
@@ -45,7 +45,7 @@ One process at a time owns recovery. Other instances still work and use regular 
 
 ## Compare memory on Windows
 
-Use the same Windows session, window size and scaling, editor font and zoom, wrap setting, focus state, and action timing for each run. Start each run with a fresh process and one blank document. Compare Phase 03 and Windows Notepad for historical context, and compare Phase 03.1 with Phase 04 using recovery both on and off. Keep a blank tab open after closing the test file if the editor would otherwise exit. Repeat each run three times when practical. Leave the fixture unchanged and close the other editors before starting the next run.
+Use the same Windows session, window size and scaling, editor font and zoom, wrap setting, focus state, and action timing for each run. Start each run with a fresh process and one blank document. Compare Phase 03 and Windows Notepad for historical context, and compare Phase 03.1, Phase 04, and Phase 04.1 using both recovery and animation settings. Keep a blank tab open after closing the test file if the editor would otherwise exit. Repeat each run three times when practical. Leave the fixture unchanged and close the other editors before starting the next run.
 
 Generate the fixture with `python tools/generate-memory-fixture.py` or use the existing owner fixture. Verify it with PowerShell.
 
@@ -57,9 +57,13 @@ Get-Process mono-notepad,Notepad -ErrorAction SilentlyContinue | Select-Object I
 
 The file is 5,242,880 bytes with 298,938 logical lines. Its SHA-256 is `daad58b316d89983074fda92caee805c95cb292f13036ca6688f0dac552aff4e`. Use the editor's own PID from Task Manager's **Details** tab if more than one Notepad process appears. Follow the prompts and switch to the editor for each sampling window. If a stage is unavailable in Windows Notepad, record it as unavailable when comparing runs.
 
-For the recovery-on run, capture the wheel train, change a character, and allow the recovery write to finish before recording settled memory. Close the large tab while keeping a blank one, then measure startup with two clean files and an untitled draft restored. The owner measured 39.2 MB in Task Manager for Phase 03.1 with the exact fixture. [Linux Phase 04 measurements](SPEC.md#phase-04-release-benchmark)
+For the recovery-on run, capture the wheel train, change a character, and allow the recovery write to finish before recording settled memory. Close the large tab while keeping a blank one, then measure startup with two clean files and an untitled draft restored. The owner measured 39.2 MB in Task Manager for Phase 03.1 and 40.2 MB for Phase 04 with the exact fixture. [Phase 04.1 scrolling investigation](SPEC.md#phase-041-scrolling-investigation)
 
 The sampler uses Windows PowerShell and built-in process counters. Working set reports resident physical pages, including shared pages. Private working set reports resident private pages when the system exposes that counter. Private bytes report private committed memory, and the lifetime peak reports the highest working set since launch. The sampled peak covers one stage at 100 ms intervals. CPU values are process CPU time. Compare the same counter across builds and use one fresh process per run. [Sampler](tools/Measure-NotepadMemory.ps1)
+
+## Profile scrolling on Windows
+
+Use the [scrolling smoke procedure](tests/windows-smoke.md#phase-041-scrolling-performance) with the Windows x64 builds from Actions. Run immediate scrolling first and repeat with the same viewport, display scale and refresh rate, mouse, recovery setting, and fixture. Optional Windows Performance Recorder traces stay on the local machine. CI builds the executable and runs automated tests. Desktop acceptance is a separate pass.
 
 ## Develop
 

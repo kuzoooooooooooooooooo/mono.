@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.4.1
+
+- Reduced immediate and animated scroll paint costs by filling fully covered opaque rectangles directly through the existing clip. Tiny Skia retains its antialiased path for rounded, translucent, or partially covered edges.
+- Started animated scrolling on input and advanced the native viewport before scheduled redraws. Repeated steps preserve the frame clock and reversals take effect on input.
+- Added a retained layout byte budget and eviction hysteresis. Resizing visits cached line layouts when updating the editor's font geometry.
+- Documented comparable Linux desktop measurements and a local Windows profiling procedure.
+
 ## 0.1.0-alpha.4
 
 - Removed Close all tabs from the tab context menu. Close tab, Close other tabs, directional closes, and their confirmations remain available.

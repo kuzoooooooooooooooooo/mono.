@@ -96,6 +96,7 @@ pub enum Message {
     DropdownSelect(SettingsField, PreferenceChange),
     SystemAppearance(bool),
     AnimationFrame(Instant),
+    ScrollFrame(Instant),
     Recovery(RecoveryEvent),
 }
 
@@ -270,7 +271,7 @@ impl App {
             }
             _ => None,
         });
-        let motion = if self.motion.is_active() || self.scroll.is_some() {
+        let motion = if self.motion.is_active() {
             window::frames().map(Message::AnimationFrame)
         } else {
             Subscription::none()
@@ -293,11 +294,28 @@ impl App {
         Task::batch([task, self.pump_recovery()])
     }
 
+    pub fn scroll_frame_at(&self) -> Option<Instant> {
+        self.scroll.as_ref().map(scroll::Transition::next_frame)
+    }
+
     fn reduce(&mut self, message: Message) -> Task<Message> {
         if let Message::Recovery(event) = message {
             return self.recovery_event(event);
         }
         match message {
+            Message::ScrollFrame(at) => {
+                if self.scroll_frame_at().is_some_and(|next| at >= next)
+                    && let Some(mut motion) = self.scroll.take()
+                    && let Some((position, finished)) =
+                        motion.advance(self.tabs[self.active].id, self.document().viewport(), at)
+                {
+                    self.document_mut().scroll_to(position.x, position.y);
+                    if !finished {
+                        self.scroll = Some(motion);
+                    }
+                }
+                return Task::none();
+            }
             Message::EditorSelectionChanged | Message::InterruptScroll => {
                 self.scroll = None;
                 return Task::none();
@@ -312,17 +330,21 @@ impl App {
             Message::EditorScrollBy(delta, animate) => {
                 if !self.is_blocked() && self.popup.is_none() {
                     let view = self.document().viewport();
-                    if animate && self.preferences.animations {
-                        self.scroll = scroll::Transition::retarget(
+                    let target = if animate && self.preferences.animations {
+                        let (motion, first) = scroll::Transition::retarget(
                             self.scroll.take(),
                             self.tabs[self.active].id,
                             view,
                             delta,
                             Instant::now(),
                         );
+                        self.scroll = motion;
+                        first
                     } else {
                         self.scroll = None;
-                        let target = scroll::clamp(view, view.offset + delta);
+                        view.offset + delta
+                    };
+                    if target != view.offset {
                         self.document_mut().scroll_to(target.x, target.y);
                     }
                 }
@@ -380,15 +402,6 @@ impl App {
             }
             Message::AnimationFrame(at) => {
                 self.motion.advance(at);
-                if let Some(motion) = self.scroll.take()
-                    && let Some((position, finished)) =
-                        motion.frame(self.tabs[self.active].id, self.document().viewport(), at)
-                {
-                    self.document_mut().scroll_to(position.x, position.y);
-                    if !finished {
-                        self.scroll = Some(motion);
-                    }
-                }
                 return Task::none();
             }
             Message::WindowChanged(id, size) => {
@@ -521,6 +534,7 @@ impl App {
             | Message::DropdownSelect(..)
             | Message::SystemAppearance(_)
             | Message::AnimationFrame(_)
+            | Message::ScrollFrame(_)
             | Message::TabScrolled(_)
             | Message::Search(_)
             | Message::EditorSelectionChanged

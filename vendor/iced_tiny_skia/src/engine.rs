@@ -62,6 +62,16 @@ impl Engine {
                 .min(quad.bounds.height / 2.0);
         }
 
+        if let Background::Color(color) = background
+            && color.a == 1.0
+            && border_width == 0.0
+            && fill_border_radius == [0.0; 4]
+            && quad.shadow.color.a == 0.0
+            && fill_opaque_rectangle(pixels, physical_bounds, *color, clip_mask, clip_bounds)
+        {
+            return;
+        }
+
         let path = rounded_rectangle(quad.bounds, fill_border_radius);
 
         let shadow = quad.shadow;
@@ -861,6 +871,76 @@ pub(crate) fn draw_highlights(
     }
 }
 
+// A clipped, opaque editor background used to blend an antialiased path
+// across almost the whole window. Each selected pixel here is fully covered
+// by the quad, and the renderer's rectangular mask has binary coverage.
+fn fill_opaque_rectangle(
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    quad: Rectangle,
+    color: Color,
+    mask: Option<&tiny_skia::Mask>,
+    clip: Rectangle,
+) -> bool {
+    let integral = [quad.x, quad.y, quad.x + quad.width, quad.y + quad.height]
+        .into_iter()
+        .all(|edge| edge.fract() == 0.0);
+    let region = if mask.is_some() {
+        if integral {
+            let Some(region) = quad.intersection(&clip) else {
+                return true;
+            };
+            region
+        } else if quad.x <= clip.x.floor()
+            && quad.y <= clip.y.floor()
+            && quad.x + quad.width >= (clip.x + clip.width).ceil()
+            && quad.y + quad.height >= (clip.y + clip.height).ceil()
+        {
+            clip
+        } else {
+            return false;
+        }
+    } else if integral {
+        quad
+    } else {
+        return false;
+    };
+    let stride = pixels.width() as usize;
+    let left = (region.x.floor() as usize).min(stride);
+    let right = ((region.x + region.width).ceil() as usize).min(stride);
+    let top = (region.y.floor() as usize).min(pixels.height() as usize);
+    let bottom =
+        ((region.y + region.height).ceil() as usize).min(pixels.height() as usize);
+    if left >= right || top >= bottom {
+        return true;
+    }
+    let color = into_color(color).to_color_u8().premultiply();
+    let output = pixels.pixels_mut();
+    if let Some(mask) = mask {
+        let coverage = mask.data();
+        // Clip rows share the same covered span. Find the first covered
+        // row, then test one pixel in that span to include each valid row.
+        let Some((top, first, end)) = (top..bottom).find_map(|row| {
+            let span = &coverage[row * stride + left..row * stride + right];
+            let first = span.iter().position(|&alpha| alpha != 0)?;
+            let end = span.iter().rposition(|&alpha| alpha != 0)? + 1;
+            Some((row, first, end))
+        }) else {
+            return true;
+        };
+        for row in top..bottom {
+            let start = row * stride + left;
+            if coverage[start + first] != 0 {
+                output[start + first..start + end].fill(color);
+            }
+        }
+    } else {
+        for row in top..bottom {
+            output[row * stride + left..row * stride + right].fill(color);
+        }
+    }
+    true
+}
+
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     clip_mask.clear();
 
@@ -885,4 +965,59 @@ pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
         false,
         tiny_skia::Transform::default(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Point;
+
+    #[test]
+    fn opaque_rectangles_match_the_antialiased_path_with_binary_clip() {
+        let dark = Color::from_rgb8(12, 12, 13);
+        let light = Color::from_rgb8(250, 250, 250);
+        let aligned = Rectangle::new(Point::new(2.0, 3.0), Size::new(28.0, 25.0));
+        let fractional = Rectangle::new(Point::new(2.25, 3.5), Size::new(28.5, 24.5));
+        let interior = Rectangle::new(Point::new(5.75, 7.25), Size::new(19.5, 17.5));
+        let overlap = Rectangle::new(Point::new(0.5, 2.25), Size::new(24.5, 26.5));
+        let thin = Rectangle::new(Point::new(5.0, 7.06), Size::new(18.0, 0.96));
+        let cases = [
+            (aligned, None),
+            (aligned, Some(overlap)),
+            (fractional, Some(interior)),
+            (fractional, Some(thin)),
+        ];
+        for color in [dark, light] {
+            for (quad, clip) in cases {
+                let mut expected = tiny_skia::Pixmap::new(32, 32).unwrap();
+                expected.fill(tiny_skia::Color::BLACK);
+                let mut actual = expected.clone();
+                let mut mask = tiny_skia::Mask::new(32, 32).unwrap();
+                if let Some(clip) = clip {
+                    adjust_clip_mask(&mut mask, clip);
+                }
+                let coverage = clip.map(|_| &mask);
+                let path = rounded_rectangle(quad, [0.0; 4]);
+                expected.fill_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(into_color(color)),
+                        anti_alias: true,
+                        ..Default::default()
+                    },
+                    tiny_skia::FillRule::EvenOdd,
+                    tiny_skia::Transform::identity(),
+                    coverage,
+                );
+                assert!(fill_opaque_rectangle(
+                    &mut actual.as_mut(),
+                    quad,
+                    color,
+                    coverage,
+                    clip.unwrap_or(quad)
+                ));
+                assert_eq!(actual.data(), expected.data());
+            }
+        }
+    }
 }

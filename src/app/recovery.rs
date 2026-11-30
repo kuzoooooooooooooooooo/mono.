@@ -526,6 +526,30 @@ mod tests {
     }
 
     #[test]
+    fn viewport_changes_share_the_pending_recovery_deadline_and_keep_the_draft_revision() {
+        let (_root, mut app, _) = attached();
+        let text = "Київ sample line\n".repeat(400);
+        let mut document =
+            crate::editor::Document::from_bytes("notes.txt".into(), text.as_bytes()).unwrap();
+        document.layout_for_test(200.0, 90.0, 15.0, iced::advanced::text::Wrapping::Word);
+        app.add_document(document);
+        edit(&mut app, 'x');
+        let before = app.recovery_signature().unwrap();
+        let timer = app.recovery.timer.unwrap();
+        let initial = app.recovery.dirty.as_ref().unwrap().first;
+        for _ in 0..10 {
+            let _ = app.update(Message::EditorScrollBy(iced::Vector::new(0.0, 54.0), false));
+        }
+        let after = app.recovery_signature().unwrap();
+        assert_ne!(before.view.scroll, after.view.scroll);
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(before.baseline_epoch, after.baseline_epoch);
+        assert_eq!(app.recovery.timer, Some(timer));
+        assert_eq!(app.recovery.dirty.as_ref().unwrap().first, initial);
+        assert!(app.recovery.writing.is_none());
+    }
+
+    #[test]
     fn normal_shutdown_waits_for_commit_and_uses_classic_prompts_on_failure() {
         let (_root, mut app, _) = attached();
         edit(&mut app, 'x');

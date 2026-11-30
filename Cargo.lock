@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "mono-notepad"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.4.1"
 dependencies = [
  "caseless",
  "find-msvc-tools",

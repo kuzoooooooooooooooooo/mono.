@@ -1,6 +1,6 @@
-# mono.notepad · Phase 04
+# mono.notepad · Phase 04.1
 
-Version **0.1.0-alpha.4** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.4.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
@@ -66,9 +66,9 @@ The existing Windows dependency licenses are supplemented by caseless (MIT) and 
 
 The Iced TextEditor uses the native Cosmic Text buffer for both axes. Scrollbar travel maps to the scrollable area and the thumb reflects the viewport portion, subject to a 24 px minimum. A widget reserves a stable 14 px gutter and delegates text, focus, keyboard movement, and IME to the existing TextEditor. Wheel, track paging, thumb dragging, Page Up and Down, Ctrl+Home and Ctrl+End, and caret movement act on that viewport. Offsets remain with each tab and clamp after changes to layout. Shift+wheel pans unwrapped text horizontally. Word wrap clears the horizontal offset.
 
-With Animations on, discrete wheel lines and scrollbar track paging use a 120 ms cubic ease-out. Repeated deltas accumulate in one target. Reversing direction starts from the displayed offset. The thumb tracks the native buffer on every frame, and the app requests frames only until the target is reached. Pixel and fractional line input remain immediate, as do thumb dragging, selection and edge scrolling, keyboard movement, match reveals, and Go to Line. Iced exposes the wheel delta but cannot identify every input device, so a touchpad reporting whole-line steps follows the discrete path. Tab switches, layout changes, selection, and direct navigation cancel the transition at the displayed viewport.
+With Animations on, discrete wheel lines and scrollbar track paging move on input and follow a time-based ease-out toward one clamped target. Repeated input retains the frame clock, and reversals start from the displayed viewport. An Iced widget schedules redraws about 16.7 ms apart and advances the native viewport before the frame paints. A transition settles within its 100 ms deadline after the last input, subject to the next available redraw. The thumb tracks that viewport and scheduled scroll frames stop at the target. Pixel and fractional line input remain immediate, as do thumb dragging, selection and edge scrolling, keyboard movement, match reveals, and Go to Line. Iced exposes the wheel delta but cannot identify every input device, so a touchpad reporting whole-line steps follows the discrete path. Tab switches, layout changes, selection, and direct navigation cancel the transition at the displayed viewport.
 
-The geometry index uses actual laid-out visual rows and widths for visited lines. Small documents are measured completely. For larger documents, unvisited lines contribute an estimate until Cosmic Text lays them out. A thumb can adjust as previously unmeasured lines come into view. The app avoids shaping all of a large file to compute its initial scrollbar. A 7 px thumb, neutral tones, and immediate hover and drag states keep scrollbar input direct. The thumb has no timed color transition.
+The geometry index uses actual laid-out visual rows and widths for visited lines. Small documents are measured completely. For larger documents, unvisited lines contribute an estimate until Cosmic Text lays them out. A thumb can adjust as previously unmeasured lines come into view. The app avoids shaping all of a large file to compute its initial scrollbar. A 7 px thumb, neutral tones, and immediate hover and drag states keep scrollbar input direct. The thumb has no timed color transition. Cosmic Text keeps the shared immutable text and lazily allocated line layout. Editor cache eviction starts above 360 retained lines or 4 MiB of estimated shaping and layout capacity. It drops the farthest offscreen lines first until a 144-line margin and 3 MiB retention target are met. Visible lines stay available, including a single line that exceeds the byte budget on its own. Those estimates exclude allocator overhead and font-system caches.
 
 Phase 02.3 built selection rectangles from the anchor across the full selected span, repeated layout work during drag, and copied the cursor line for status display. Text primitives also reported editor-wide damage when selection-only updates replaced the renderer's weak reference. Phase 03 draws the visible selection and batches visible search backgrounds, keeps text damage stable when glyphs and viewport are unchanged, clips glyph work to Tiny Skia's paint region, and skips redundant drag updates when the native caret and viewport remain unchanged. Long status columns use a nearby byte checkpoint for scalar counts. Holding the pointer beyond the editor scrolls the native viewport on demand until reentry, release, focus loss, or the document edge. Selection leaves text revisions, document statistics, search results, and history intact.
 
@@ -182,7 +182,40 @@ Three fresh Linux x86-64 X11 release runs per build at a 1000 × 700 window and 
 | Matched three-tab state RSS | 41.58 | 41.72 | 41.92 |
 | Three tabs restored in a fresh process RSS | — | — | 37.59 |
 
-The median process CPU times in table order were 60, 50, 60 ms over the 3-second empty idle sample and 780, 900, 920 ms during the 1.3-second wheel sample. The subsequent wheel settle sample recorded 0 ms median CPU time with recovery on. Linux release executables were 6,863,480 bytes for Phase 03.1 and 7,002,016 bytes for Phase 04. These measurements describe the Linux builds. The Windows Phase 04 memory comparison requires a desktop run.
+The median process CPU times in table order were 60, 50, 60 ms over the 3-second empty idle sample and 780, 900, 920 ms during the 1.3-second wheel sample. The subsequent wheel settle sample recorded 0 ms median CPU time with recovery on. Linux release executables were 6,863,480 bytes for Phase 03.1 and 7,002,016 bytes for Phase 04. These measurements describe the Linux builds. The owner's subsequent Windows Task Manager test measured 40.2 MB for Phase 04 with the same file. The owner confirmed Phase 04 selection, tab menu, recovery, and viewport restoration, and reported severe wheel stutter with Animations both on and off.
+
+## Phase 04.1 scrolling investigation
+
+### Method
+
+The unmodified Phase 03.1 and 04 release binaries were compared with Phase 04.1 on Linux x86-64 X11, using a 1000 × 700 window at 100% scale. Each combination used three fresh processes and the exact 5 MiB fixture with 298,938 logical lines and the SHA-256 listed in the memory profile above. The input cases sent six isolated wheel steps, 45 steps at 30 Hz, 90 steps at 90 Hz with a reversal, and a 120-step back-and-forth sweep. XTest injected the steps and XDamage observed window updates from the X server. The instrumented builds received 90 Iced deltas for the 45-step XTest sequence. All builds used identical injection. These observations end at the X11 window surface and include repeated copies that can leave the same pixels on screen.
+
+Temporary release probes timed widget delivery, application dispatch, viewport changes, shaping and layout, extent updates, cache eviction, damage diffing, Tiny Skia painting, Softbuffer acquisition and submission, and recovery work separately. The desktop measurements use ordinary release binaries. The shipped application contains no probe code.
+
+### Confirmed costs on Linux
+
+- The editor's opaque background used Tiny Skia's masked antialiased quad path over most of the damaged window. Phase 04 spent a median **26.0 ms** drawing quads during the 30 Hz immediate run, out of **28.3 ms** for the renderer. Text drawing took **1.88 ms**, including glyph lookup, placement, clipping, and blending. Background clearing took **0.23 ms**, mask updates **0.08 ms**, and damage comparison and Softbuffer submission each took about **0.01 ms** on this host. The matching Phase 04.1 run spent **0.77 ms** on quads and **3.96 ms** in the renderer. The change writes fully opaque pixel spans only where rectangular coverage is known. Antialiased edges, text, overlays, highlights, and platform presentation use their existing paths.
+- Phase 04 immediate viewport work took a median **0.14 ms** for shaping and layout, **0.0013 ms** for observed extents, and under **0.001 ms** to evict layouts. It performed no document rewrite. During the repeated reversal sweep, **516 of 7,680** layout visits missed the Phase 04 cache. Phase 04.1 incurred **240 of 7,680** misses on the same immediate sweep. The larger retained neighborhood and the byte budget trade some nearby memory for reuse and release unusually expensive offscreen lines earlier. The first forward sweep incurred 270 misses in both builds. The cache performs no speculative layout.
+- Phase 04 restarted the easing curve on each detent and advanced through the application frame subscription after the prior paint. Phase 04.1 starts on input and updates the viewport in the editor's scheduled redraw, before paint. Repeated input changes one target and keeps the timing of the next frame. The application still submits the existing buffer on expose and other native redraws. Full-buffer submission preserves platform expose handling.
+- During scrolling in a dirty Phase 04.1 session, the median timing around each recovery signature check and queue pump ranked below **0.001 ms**. The initial edit produced two blobs in one **36.16 ms** worker operation. Later viewport commits wrote zero blobs and took **1.76–2.11 ms** on the worker. Final close verified the existing blobs and committed with zero new copies. Recovery metadata retains the same debounce and atomic replacement.
+
+### Exact 5 MiB results
+
+Isolated latency is time from an injected wheel step to the first observed X11 window update. Intervals are pooled across three 90 Hz reversal bursts and listed as median, 95th percentile, 99th percentile, and longest. Counts over 33.3 ms describe delayed X11 window updates. CPU is median process CPU over the roughly 1.13-second burst and the 1.5-second idle sample. RSS is median Linux resident memory.
+
+| Phase | Animations / recovery | Isolated update, ms | Burst gaps, ms | Gaps over 33.3 ms | Burst CPU, ms | Empty / open RSS, MiB | Idle CPU, ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 03.1 | Off / Off | 32.36 | 28.68 / 32.76 / 41.89 / 57.5 | 5/104 | 1040.0 | 12.68 / 38.45 | 0.0 |
+| 04 | Off / Off | 30.52 | 28.13 / 31.02 / 33.73 / 33.76 | 2/109 | 1050.0 | 12.75 / 38.52 | 0.0 |
+| 04 | Off / On | 33.68 | 28.93 / 33.36 / 36.71 / 38.0 | 6/106 | 1050.0 | 13.04 / 38.75 | 0.0 |
+| 04 | On / Off | 2.29 | 27.94 / 76.51 / 87.27 / 95.14 | 20/109 | 1110.0 | 12.85 / 38.62 | 30.0 |
+| 04.1 | Off / Off | 5.51 | 10.89 / 16.01 / 27.14 / 36.81 | 2/280 | 310.0 | 12.82 / 38.59 | 0.0 |
+| 04.1 | Off / On | 5.8 | 10.85 / 20.26 / 32.98 / 37.04 | 2/265 | 310.0 | 12.97 / 38.69 | 0.0 |
+| 04.1 | On / Off | 4.36 | 7.57 / 14.49 / 17.32 / 19.83 | 0/434 | 250.0 | 12.8 / 38.56 | 10.0 |
+| 04.1 | On / On | 5.41 | 7.66 / 15.31 / 17.31 / 34.09 | 1/409 | 250.0 | 13.01 / 38.73 | 0.0 |
+
+
+The Phase 04 animation path can submit an unchanged frame immediately on input, so that row records submission latency only. A single additional pass covered a small file, 1 MiB of Ukrainian and Cyrillic text with emoji, 10 MiB of mixed text, 50 MiB of mostly short lines, long wrapped text, and a very long unwrapped line. Variable layouts, dense highlights, and the largest files can still use most of one CPU core during a synthetic burst. The 90 Hz burst intentionally exceeds a 60 Hz display's frame budget. The renderer's X11 submission times exclude monitor scanout and Windows DWM scheduling. The Linux release executable was 7,008,328 bytes, compared with 7,002,016 bytes in Phase 04 and 6,863,480 bytes in Phase 03.1. The owner-provided Windows figures above refer to earlier builds. Phase 04.1 requires the owner's Windows desktop acceptance pass. [Windows smoke procedure](tests/windows-smoke.md#phase-041-scrolling-performance)
 
 ## Roadmap
 

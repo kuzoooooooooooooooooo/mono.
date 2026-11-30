@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse,
     renderer::{self, Renderer as _},
@@ -118,6 +120,7 @@ pub fn area(app: &App) -> Element<'_, Message> {
         document,
         wrap: app.wrap,
         enabled,
+        scroll_frame_at: app.scroll_frame_at(),
     })
 }
 
@@ -126,6 +129,7 @@ struct EditorArea<'a> {
     document: &'a Document,
     wrap: bool,
     enabled: bool,
+    scroll_frame_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -376,6 +380,15 @@ impl Widget<Message, Theme, Renderer> for EditorArea<'_> {
             state.hover = None;
             state.shift = false;
             state.selecting = false;
+        } else if let Event::Window(window::Event::RedrawRequested(at)) = event {
+            if let Some(next) = self.scroll_frame_at {
+                if *at >= next {
+                    // Winit processes widget messages before drawing this frame.
+                    shell.publish(Message::ScrollFrame(*at));
+                } else {
+                    shell.request_redraw_at(next);
+                }
+            }
         } else {
             let bars = self.bars(bounds, view);
             let hovered = pointer.and_then(|point| {

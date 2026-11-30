@@ -362,6 +362,44 @@ impl BufferLine {
         }
     }
 
+    /// Estimate the live allocation size of the editor line caches.
+    pub(crate) fn cache_bytes(&self) -> usize {
+        let Some(cache) = self.cache.as_deref() else {
+            return 0;
+        };
+        let shape_bytes = match &cache.shape {
+            Cached::Used(shape) | Cached::Unused(shape) => {
+                shape.spans.capacity() * mem::size_of::<crate::ShapeSpan>()
+                    + shape
+                        .spans
+                        .iter()
+                        .map(|span| {
+                            span.words.capacity() * mem::size_of::<crate::ShapeWord>()
+                                + span
+                                    .words
+                                    .iter()
+                                    .map(|word| {
+                                        word.glyphs.capacity() * mem::size_of::<crate::ShapeGlyph>()
+                                    })
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            }
+            Cached::Empty => 0,
+        };
+        let layout_bytes = match &cache.layout {
+            Cached::Used(layout) | Cached::Unused(layout) => {
+                layout.capacity() * mem::size_of::<LayoutLine>()
+                    + layout
+                        .iter()
+                        .map(|row| row.glyphs.capacity() * mem::size_of::<crate::LayoutGlyph>())
+                        .sum::<usize>()
+            }
+            Cached::Empty => 0,
+        };
+        mem::size_of::<LineCache>() + shape_bytes + layout_bytes
+    }
+
     /// Shape line, will cache results
     #[allow(clippy::missing_panics_doc)]
     pub fn shape(&mut self, font_system: &mut FontSystem, tab_width: u16) -> &ShapeLine {

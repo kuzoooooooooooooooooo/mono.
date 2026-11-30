@@ -630,13 +630,36 @@ mod tests {
                 .iter()
                 .filter(|line| line.shape_opt().is_some())
                 .count();
-            assert!(resident <= 192, "{resident}");
+            assert!(resident <= 360, "{resident}");
         });
         document.scroll_to(0.0, 0.0);
         assert_eq!(document.viewport().offset, Point::ORIGIN);
         document.content.with_editor(|editor| {
             assert_eq!(editor.buffer().layout_runs().next().unwrap().line_i, 0);
         });
+    }
+
+    #[test]
+    fn scroll_cache_evicts_large_line_allocations_even_at_a_small_line_count() {
+        let source = "long text ".repeat(5500) + "\n";
+        let mut document = document(&source.repeat(7));
+        layout(&mut document, 150.0, 20.0, 15.0, Wrapping::None);
+        for row in 1..5 {
+            let before = document.viewport();
+            document.scroll_to(0.0, row as f32 * before.line_height);
+        }
+        document.content.with_editor(|editor| {
+            let buffer = editor.buffer();
+            assert_eq!(buffer.scroll().line, 4);
+            assert!(buffer.lines[4].shape_opt().is_some());
+            assert!(buffer.lines[0].shape_opt().is_none());
+        });
+        document.scroll_to(40.0, 0.0);
+        document.content.with_editor(|editor| {
+            assert_eq!(editor.buffer().scroll().line, 0);
+            assert!(editor.buffer().lines[0].shape_opt().is_some());
+        });
+        assert!(!document.is_dirty() && document.revision() == 0);
     }
 
     #[test]

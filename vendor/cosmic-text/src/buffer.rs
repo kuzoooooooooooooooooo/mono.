@@ -4,10 +4,10 @@
 use alloc::{string::String, vec::Vec};
 
 #[cfg(not(feature = "std"))]
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 use core::{cmp, fmt};
 #[cfg(feature = "std")]
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 #[cfg(not(feature = "std"))]
 use core_maths::CoreFloat;
@@ -223,7 +223,32 @@ pub struct Buffer {
     wrap: Wrap,
     monospace_width: Option<f32>,
     tab_width: u16,
-    editor_layouts: Option<BTreeSet<usize>>,
+    editor_layouts: Option<EditorLayouts>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct EditorLayouts {
+    lines: BTreeMap<usize, usize>,
+    bytes: usize,
+}
+
+impl EditorLayouts {
+    const HIGH_LINES: usize = 360;
+    const MARGIN: usize = 144;
+    const HIGH_BYTES: usize = 4 * 1024 * 1024;
+    const LOW_BYTES: usize = 3 * 1024 * 1024;
+
+    fn record(&mut self, index: usize, bytes: usize) {
+        self.bytes += bytes;
+        self.bytes -= self.lines.insert(index, bytes).unwrap_or(0);
+    }
+
+    fn release(&mut self, lines: &mut [BufferLine], index: usize) {
+        if let Some(bytes) = self.lines.remove(&index) {
+            self.bytes -= bytes;
+            lines[index].release_layout();
+        }
+    }
 }
 
 impl Clone for Buffer {
@@ -297,7 +322,7 @@ impl Buffer {
         #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
         let instant = std::time::Instant::now();
 
-        for line in &mut self.lines {
+        let mut relayout = |line: &mut BufferLine| {
             if line.shape_opt().is_some() {
                 line.reset_layout();
                 line.layout(
@@ -308,6 +333,19 @@ impl Buffer {
                     self.monospace_width,
                     self.tab_width,
                 );
+            }
+        };
+        if let Some(tracked) = &mut self.editor_layouts {
+            tracked.bytes = 0;
+            for (&index, cost) in &mut tracked.lines {
+                let line = &mut self.lines[index];
+                relayout(line);
+                *cost = line.cache_bytes();
+                tracked.bytes += *cost;
+            }
+        } else {
+            for line in &mut self.lines {
+                relayout(line);
             }
         }
 
@@ -416,7 +454,7 @@ impl Buffer {
 
     /// Track layouts so an interactive editor can release offscreen lines.
     pub fn track_editor_layouts(&mut self) {
-        self.editor_layouts = Some(BTreeSet::new());
+        self.editor_layouts = Some(EditorLayouts::default());
     }
 
     /// Keep visible layouts and a small logical-line margin for nearby scrolling.
@@ -424,33 +462,40 @@ impl Buffer {
         let Some(tracked) = &self.editor_layouts else {
             return;
         };
-        if tracked.len() <= 192 {
+        if tracked.lines.len() <= EditorLayouts::HIGH_LINES
+            && tracked.bytes <= EditorLayouts::HIGH_BYTES
+        {
             return;
         }
-        let first = self.scroll.line.saturating_sub(96);
+        let first = self.scroll.line;
         let last = self
             .layout_runs()
             .last()
-            .map_or(self.scroll.line, |run| run.line_i)
-            .saturating_add(96);
+            .map_or(first, |run| run.line_i);
         let lines = &mut self.lines;
-        if let Some(tracked) = &mut self.editor_layouts {
-            tracked.retain(|line| {
-                if (first..=last).contains(line) {
-                    return true;
-                }
-                if let Some(line) = lines.get_mut(*line) {
-                    line.release_layout();
-                }
-                false
-            });
+        let tracked = self.editor_layouts.as_mut().expect("tracking layouts");
+        while let (Some((&low, _)), Some((&high, _))) =
+            (tracked.lines.first_key_value(), tracked.lines.last_key_value())
+        {
+            let behind = first.saturating_sub(low);
+            let ahead = high.saturating_sub(last);
+            let distance = behind.max(ahead);
+            if distance == 0
+                || (distance <= EditorLayouts::MARGIN
+                    && tracked.bytes <= EditorLayouts::LOW_BYTES
+                    && tracked.lines.len() <= EditorLayouts::HIGH_LINES)
+            {
+                break;
+            }
+            tracked.release(lines, if behind >= ahead { low } else { high });
         }
     }
 
     // Clear tracked indices before an edit moves the affected line slots.
     pub(crate) fn clear_editor_layouts_from(&mut self, first: usize) {
         if let Some(tracked) = &mut self.editor_layouts {
-            for index in tracked.split_off(&first) {
+            for (index, bytes) in tracked.lines.split_off(&first) {
+                tracked.bytes -= bytes;
                 if let Some(line) = self.lines.get_mut(index) {
                     line.release_layout();
                 }
@@ -578,10 +623,13 @@ impl Buffer {
         line_i: usize,
     ) -> Option<&ShapeLine> {
         let line = self.lines.get_mut(line_i)?;
-        if let Some(tracked) = &mut self.editor_layouts {
-            tracked.insert(line_i);
+        if line.shape_opt().is_none() {
+            line.shape(font_system, self.tab_width);
+            if let Some(tracked) = &mut self.editor_layouts {
+                tracked.record(line_i, line.cache_bytes());
+            }
         }
-        Some(line.shape(font_system, self.tab_width))
+        line.shape_opt()
     }
 
     /// Lay out the provided line index and return the result
@@ -591,17 +639,20 @@ impl Buffer {
         line_i: usize,
     ) -> Option<&[LayoutLine]> {
         let line = self.lines.get_mut(line_i)?;
-        if let Some(tracked) = &mut self.editor_layouts {
-            tracked.insert(line_i);
+        if line.layout_opt().is_none() {
+            line.layout(
+                font_system,
+                self.metrics.font_size,
+                self.width_opt,
+                self.wrap,
+                self.monospace_width,
+                self.tab_width,
+            );
+            if let Some(tracked) = &mut self.editor_layouts {
+                tracked.record(line_i, line.cache_bytes());
+            }
         }
-        Some(line.layout(
-            font_system,
-            self.metrics.font_size,
-            self.width_opt,
-            self.wrap,
-            self.monospace_width,
-            self.tab_width,
-        ))
+        line.layout_opt().map(Vec::as_slice)
     }
 
     /// Get the current [`Metrics`]
@@ -804,6 +855,7 @@ impl Buffer {
     ) where
         I: IntoIterator<Item = (&'s str, Attrs<'r>)>,
     {
+        self.clear_editor_layouts_from(0);
         let mut end = 0;
         // TODO: find a way to cache this string and vec for reuse
         let (string, spans_data): (String, Vec<_>) = spans

@@ -42,7 +42,7 @@ File → Settings contains Appearance, Editor, and Session. Appearance uses the 
 | Active tab and menu hover fills | 80 ms |
 | Dialog scrim opening | 120 ms |
 | Animations switch color when enabled | 100 ms |
-| Discrete wheel and scrollbar track paging | 120 ms |
+| Discrete wheel and scrollbar track paging | Up to 100 ms after the last input |
 
 Menu transitions fade the surface, borders, rows, and glyph alpha in place. They retain the existing layout and rasterization. The active menu accepts input immediately. A disappearing menu is draw-only. Reopening the same surface can resume from the current opacity. The Settings option list closes immediately because Iced removes its overlay on dismissal. The control settles separately. The toggle thumb changes position immediately, and switching animations off cancels all motion immediately. There is no offscreen text scaling or animation timer.
 
@@ -50,7 +50,7 @@ Recovery uses the existing prompt surface for startup warnings or a failed final
 
 ## Editor scrollbars and navigation
 
-Use a 7 px rounded gray thumb in a 14 px interaction gutter. Leave the track transparent and vary thumb contrast on hover and while dragging. Keep the right gutter stable, and reserve the bottom gutter in unwrapped mode. The scrollbars appear on overflow and follow the editor's native offsets. Thumb feedback and dragging are immediate. With Animations on, discrete wheel input and track pages ease to the destination over 120 ms while the thumb follows the displayed text. Caret, search, and selection navigation remain immediate.
+Use a 7 px rounded gray thumb in a 14 px interaction gutter. Leave the track transparent and vary thumb contrast on hover and while dragging. Keep the right gutter stable, and reserve the bottom gutter in unwrapped mode. The scrollbars appear on overflow and follow the editor's native offsets. Thumb feedback and dragging are immediate. With Animations on, discrete wheel input and track pages start moving on input and ease toward the current target while the thumb follows the displayed text. Caret, search, and selection navigation remain immediate.
 
 Find sits below the title bar. It uses a query field, Aa and Ab toggles, a match counter, and previous, next, and close controls. Replace expands into a second compact row. Keep focus in the query or replacement field while updating matches. Go to Line uses a small modal with a positive logical line number and the current line count.
 

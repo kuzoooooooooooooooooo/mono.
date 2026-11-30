@@ -2,13 +2,15 @@ use iced::{Point, Vector};
 use iced_graphics::text::editor::Viewport;
 use std::time::{Duration, Instant};
 
-const DURATION: Duration = Duration::from_millis(120);
+const DURATION: Duration = Duration::from_millis(100);
+const FRAME: Duration = Duration::from_micros(16_667);
+const RESPONSE: f32 = 0.024;
 
 pub(super) struct Transition {
     tab: u64,
-    from: Point,
     target: Point,
-    started: Instant,
+    last_frame: Instant,
+    latest_input: Instant,
 }
 
 impl Transition {
@@ -18,54 +20,72 @@ impl Transition {
         view: Viewport,
         delta: Vector,
         at: Instant,
-    ) -> Option<Self> {
-        let prior = prior
-            .filter(|motion| motion.tab == tab)
-            .map_or(view.offset, |motion| motion.target);
-        let axis = |actual: f32, target: f32, delta: f32| {
+    ) -> (Option<Self>, Point) {
+        let prior = prior.filter(|motion| motion.tab == tab);
+        let previous = prior.as_ref().map_or(view.offset, |motion| motion.target);
+        let base = |actual: f32, target: f32, delta: f32| {
             if (target - actual) * delta < 0.0 {
-                actual + delta
+                actual
             } else {
-                target + delta
+                target
             }
         };
-        let target = clamp(
-            view,
-            Point::new(
-                axis(view.offset.x, prior.x, delta.x),
-                axis(view.offset.y, prior.y, delta.y),
-            ),
+        let base = Point::new(
+            base(view.offset.x, previous.x, delta.x),
+            base(view.offset.y, previous.y, delta.y),
         );
-        (target != view.offset).then_some(Self {
+        let target = clamp(view, base + delta);
+
+        // Respond to a new or reversed direction on the input frame. Keep
+        // an existing same-direction transition on its current frame clock.
+        let initial = |actual: f32, base: f32, target: f32, delta: f32| {
+            if delta != 0.0 && base == actual {
+                let limit = view.line_height * 0.65;
+                actual + ((target - actual) * 0.25).clamp(-limit, limit)
+            } else {
+                actual
+            }
+        };
+        let first = Point::new(
+            initial(view.offset.x, base.x, target.x, delta.x),
+            initial(view.offset.y, base.y, target.y, delta.y),
+        );
+        let motion = (target != first).then_some(Self {
             tab,
-            from: view.offset,
             target,
-            started: at,
-        })
+            last_frame: prior.map_or(at, |motion| motion.last_frame),
+            latest_input: at,
+        });
+        (motion, first)
     }
 
-    pub(super) fn frame(&self, tab: u64, view: Viewport, at: Instant) -> Option<(Point, bool)> {
+    pub(super) fn next_frame(&self) -> Instant {
+        (self.last_frame + FRAME).min(self.latest_input + DURATION)
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        tab: u64,
+        view: Viewport,
+        at: Instant,
+    ) -> Option<(Point, bool)> {
         if self.tab != tab {
             return None;
         }
-        let progress = (at.saturating_duration_since(self.started).as_secs_f32()
-            / DURATION.as_secs_f32())
-        .min(1.0);
         let target = clamp(view, self.target);
-        let from = clamp(view, self.from);
-        let eased = 1.0 - (1.0 - progress).powi(3);
-        let position = if progress >= 1.0 {
-            target
-        } else {
-            clamp(
-                view,
-                Point::new(
-                    from.x + (target.x - from.x) * eased,
-                    from.y + (target.y - from.y) * eased,
-                ),
-            )
-        };
-        Some((position, progress >= 1.0 || from == target))
+        if target == view.offset || at >= self.latest_input + DURATION {
+            return Some((target, true));
+        }
+        let elapsed = at.saturating_duration_since(self.last_frame).as_secs_f32();
+        let blend = 1.0 - (-elapsed / RESPONSE).exp();
+        self.last_frame = at;
+        Some((
+            Point::new(
+                view.offset.x + (target.x - view.offset.x) * blend,
+                view.offset.y + (target.y - view.offset.y) * blend,
+            ),
+            false,
+        ))
     }
 }
 
@@ -89,7 +109,6 @@ mod tests {
         preferences::{PreferenceChange, Preferences},
     };
     use iced::{Size, advanced::text::Wrapping};
-    use std::path::PathBuf;
 
     fn view(x: f32, y: f32) -> Viewport {
         Viewport {
@@ -101,72 +120,106 @@ mod tests {
     }
 
     #[test]
-    fn repeated_wheel_input_accumulates_on_both_axes_and_stops_at_bounds() {
+    fn repeated_input_keeps_the_frame_clock_and_accumulates_clamped_targets() {
         let at = Instant::now();
-        let first = Transition::retarget(None, 1, view(0.0, 800.0), Vector::new(300.0, 55.0), at);
-        let second =
-            Transition::retarget(first, 1, view(200.0, 825.0), Vector::new(220.0, 100.0), at)
-                .unwrap();
-        let (middle, done) = second
-            .frame(1, view(200.0, 825.0), at + DURATION / 2)
-            .unwrap();
-        assert!(
-            middle.x > 300.0 && middle.x < 400.0 && middle.y > 862.5 && middle.y < 900.0 && !done
+        let (first, start) =
+            Transition::retarget(None, 1, view(0.0, 800.0), Vector::new(300.0, 55.0), at);
+        assert!(start.x > 0.0 && start.y > 800.0);
+        let (second, displayed) = Transition::retarget(
+            first,
+            1,
+            view(start.x, start.y),
+            Vector::new(220.0, 100.0),
+            at + FRAME / 2,
         );
+        assert_eq!(displayed, start);
+        let mut second = second.unwrap();
+        assert_eq!(second.next_frame(), at + FRAME);
+        let (middle, done) = second
+            .advance(1, view(start.x, start.y), at + FRAME)
+            .unwrap();
+        assert!(middle.x > start.x && middle.x < 400.0 && middle.y > start.y && middle.y < 900.0);
+        assert!(!done);
         assert_eq!(
-            second.frame(1, view(200.0, 825.0), at + DURATION),
+            second.advance(1, view(middle.x, middle.y), at + FRAME / 2 + DURATION),
             Some((Point::new(400.0, 900.0), true))
         );
     }
 
     #[test]
-    fn reversal_starts_from_displayed_offset_and_switching_tabs_invalidates_motion() {
+    fn reversal_responds_on_input_and_another_tab_invalidates_motion() {
         let at = Instant::now();
-        let first = Transition::retarget(None, 1, view(10.0, 90.0), Vector::new(0.0, 120.0), at);
-        let reverse =
-            Transition::retarget(first, 1, view(10.0, 130.0), Vector::new(0.0, -30.0), at).unwrap();
+        let (first, _) =
+            Transition::retarget(None, 1, view(10.0, 90.0), Vector::new(0.0, 120.0), at);
+        let (reverse, start) =
+            Transition::retarget(first, 1, view(10.0, 130.0), Vector::new(0.0, -30.0), at);
+        assert!(start.y < 130.0 && start.y > 100.0);
+        let mut reverse = reverse.unwrap();
         assert_eq!(
-            reverse.frame(1, view(10.0, 130.0), at),
-            Some((Point::new(10.0, 130.0), false))
-        );
-        assert_eq!(
-            reverse.frame(1, view(10.0, 130.0), at + DURATION),
+            reverse.advance(1, view(start.x, start.y), at + DURATION),
             Some((Point::new(10.0, 100.0), true))
         );
-        assert!(reverse.frame(2, view(0.0, 0.0), at).is_none());
+        assert!(reverse.advance(2, view(0.0, 0.0), at).is_none());
     }
 
-    #[test]
-    fn frames_drive_the_native_viewport_and_settings_cancel_at_the_displayed_offset() {
+    fn app_with_document() -> (tempfile::TempDir, App) {
         let folder = tempfile::tempdir().unwrap();
         let mut app = App::with_preferences(
             Preferences::default(),
             Some(folder.path().join("preferences.conf")),
         );
         let text = ("a long line ".repeat(50) + "\n").repeat(60);
-        let mut document =
-            Document::from_bytes(PathBuf::from("scroll.txt"), text.as_bytes()).unwrap();
+        let mut document = Document::from_bytes("scroll.txt".into(), text.as_bytes()).unwrap();
         document.layout_for_test(100.0, 100.0, 15.0, Wrapping::None);
         app.add_document(document);
+        (folder, app)
+    }
+
+    #[test]
+    fn native_view_progress_and_idle_deadline_follow_the_displayed_offset() {
+        let (_folder, mut app) = app_with_document();
         let delta = Vector::new(100.0, 150.0);
         let _ = app.update(Message::EditorScrollBy(delta, true));
-        let started = app.scroll.as_ref().unwrap().started;
-        assert_eq!(app.document().viewport().offset, Point::ORIGIN);
-        let _ = app.update(Message::AnimationFrame(started + DURATION / 2));
+        let first = app.document().viewport().offset;
+        assert!(first.x > 0.0 && first.y > 0.0);
+        let at = app.scroll_frame_at().unwrap();
+        let _ = app.update(Message::ScrollFrame(at));
+        let middle = app.document().viewport().offset;
+        assert!(middle.x > first.x && middle.y > first.y);
+        let _ = app.update(Message::ScrollFrame(at + DURATION));
+        assert_eq!(
+            app.document().viewport().offset,
+            Point::new(delta.x, delta.y)
+        );
+        assert!(app.scroll_frame_at().is_none());
+        assert_eq!(app.document().revision(), 0);
+        assert!(!app.document().can_undo() && !app.document().is_dirty());
+    }
+
+    #[test]
+    fn animation_preference_and_selection_interrupt_pending_frames() {
+        let (_folder, mut app) = app_with_document();
+        let delta = Vector::new(100.0, 150.0);
+        let _ = app.update(Message::EditorScrollBy(delta, true));
+        let queued = app.scroll_frame_at().unwrap();
         let displayed = app.document().viewport().offset;
-        assert!(displayed.x > 0.0 && displayed.x < delta.x);
-        assert!(displayed.y > 0.0 && displayed.y < delta.y);
+        let _ = app.update(Message::EditorSelectionChanged);
+        assert!(app.scroll_frame_at().is_none());
+        let _ = app.update(Message::ScrollFrame(queued));
+        assert_eq!(app.document().viewport().offset, displayed);
+        let _ = app.update(Message::EditorScrollBy(delta, true));
+        let displayed = app.document().viewport().offset;
 
         let _ = app.update(Message::Command(Command::Settings));
         let _ = app.update(Message::Preference(PreferenceChange::Animations(false)));
         let _ = app.update(Message::Command(Command::Dismiss));
-        let _ = app.update(Message::AnimationFrame(started + DURATION));
-        assert!(app.scroll.is_none());
+        let _ = app.update(Message::ScrollFrame(queued + DURATION));
+        assert!(app.scroll_frame_at().is_none());
         assert_eq!(app.document().viewport().offset, displayed);
         let _ = app.update(Message::EditorScrollBy(delta, true));
         let immediate = app.document().viewport().offset;
         assert!((immediate.x - displayed.x - delta.x).abs() < 0.02);
         assert!((immediate.y - displayed.y - delta.y).abs() < 0.02);
-        assert!(app.scroll.is_none());
+        assert!(app.scroll_frame_at().is_none());
     }
 }
