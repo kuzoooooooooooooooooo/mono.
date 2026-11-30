@@ -830,6 +830,37 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
+pub(crate) fn draw_highlights(
+    rectangles: &[Rectangle],
+    color: Color,
+    scale: Transformation,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    clip: Rectangle,
+) {
+    let paint = tiny_skia::Paint {
+        shader: tiny_skia::Shader::SolidColor(into_color(color)),
+        anti_alias: false,
+        ..tiny_skia::Paint::default()
+    };
+    for rectangle in rectangles {
+        if let Some(visible) = (*rectangle * scale).intersection(&clip)
+            && let Some(rect) = tiny_skia::Rect::from_xywh(
+                visible.x,
+                visible.y,
+                visible.width,
+                visible.height,
+            )
+        {
+            pixels.fill_rect(
+                rect,
+                &paint,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+}
+
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     clip_mask.clear();
 

@@ -50,9 +50,10 @@ pub fn panel(app: &App) -> Element<'_, Message> {
         container(
             text(count_label)
                 .size(theme::UI_SMALL)
+                .wrapping(iced::widget::text::Wrapping::None)
                 .color(theme::tokens(&theme::appearance(app)).secondary)
         )
-        .width(84)
+        .width(112)
         .align_x(Alignment::Center),
         icon(
             "↑",

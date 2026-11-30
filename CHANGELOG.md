@@ -5,7 +5,7 @@
 - Enlarged compact Figtree interface text by one logical pixel and removed the product tagline from About.
 - Added native-view vertical and horizontal scrollbars, caret-following navigation, and per-tab viewport restoration.
 - Added inline Unicode-aware Find and Replace, visible match highlighting, reversible Replace all, and logical Go to Line.
-- Bounded drag selection to visible layout and redraw damage. Added pointer-edge autoscroll and cached column lookup for long lines.
+- Bounded drag selection to visible layout and redraw damage and batched visible search backgrounds. Added pointer-edge autoscroll and cached column lookup for long lines.
 - Kept Iced 0.14 and Tiny Skia. Applied targeted local editor and renderer patches and added full Unicode case folding.
 
 ## 0.1.0-alpha.2.3

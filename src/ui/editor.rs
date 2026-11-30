@@ -78,6 +78,8 @@ pub fn area(app: &App) -> Element<'_, Message> {
             let scroll = native.scroll().horizontal;
             let translation = bounds.position() - Point::ORIGIN;
             let ranges = &results.ranges;
+            let mut matches = Vec::new();
+            let mut current = Vec::new();
             for run in native.layout_runs() {
                 let start = document.line_start(run.line_i);
                 let visible = editor::visible_glyphs(&run, scroll, scroll + bounds.width);
@@ -94,23 +96,20 @@ pub fn area(app: &App) -> Element<'_, Message> {
                 {
                     let covered =
                         range.start.saturating_sub(start)..range.end.min(start + to) - start;
+                    let target = if results.current == Some(index) {
+                        &mut current
+                    } else {
+                        &mut matches
+                    };
                     editor::visit_range(&run, scroll, bounds.width, covered, |region| {
                         if let Some(bounds) = bounds.intersection(&(region + translation)) {
-                            renderer.fill_quad(
-                                renderer::Quad {
-                                    bounds,
-                                    ..renderer::Quad::default()
-                                },
-                                if results.current == Some(index) {
-                                    colors.search_current
-                                } else {
-                                    colors.search_match
-                                },
-                            );
+                            target.push(bounds);
                         }
                     });
                 }
             }
+            renderer.fill_editor_highlights(matches, colors.search_match);
+            renderer.fill_editor_highlights(current, colors.search_current);
         });
     }
 

@@ -15,10 +15,29 @@ pub type Stack = layer::Stack<Layer>;
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub bounds: Rectangle,
-    pub quads: Vec<(Quad, Background)>,
+    pub quads: Vec<QuadEntry>,
     pub primitives: Vec<Item<Primitive>>,
     pub images: Vec<Image>,
     pub text: Vec<Item<Text>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuadEntry {
+    Quad(Quad, Background),
+    Highlights {
+        bounds: Rectangle,
+        rectangles: Arc<[Rectangle]>,
+        color: Color,
+    },
+}
+
+impl QuadEntry {
+    fn bounds(&self) -> Rectangle {
+        match self {
+            Self::Quad(quad, _) => quad.bounds,
+            Self::Highlights { bounds, .. } => *bounds,
+        }
+    }
 }
 
 impl Layer {
@@ -29,7 +48,28 @@ impl Layer {
         transformation: Transformation,
     ) {
         quad.bounds = quad.bounds * transformation;
-        self.quads.push((quad, background));
+        self.quads.push(QuadEntry::Quad(quad, background));
+    }
+
+    pub fn draw_highlights(
+        &mut self,
+        rectangles: Vec<Rectangle>,
+        color: Color,
+        transformation: Transformation,
+    ) {
+        let rectangles: Arc<[Rectangle]> = rectangles
+            .into_iter()
+            .map(|rectangle| rectangle * transformation)
+            .collect();
+        if let Some(bounds) =
+            rectangles.iter().copied().reduce(|a, b| a.union(&b))
+        {
+            self.quads.push(QuadEntry::Highlights {
+                bounds,
+                rectangles,
+                color,
+            });
+        }
     }
 
     pub fn draw_paragraph(
@@ -217,16 +257,15 @@ impl Layer {
         let mut damage = damage::list(
             &previous.quads,
             &current.quads,
-            |(quad, _)| {
-                quad.bounds
+            |entry| {
+                entry
+                    .bounds()
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
                     .collect()
             },
-            |(quad_a, background_a), (quad_b, background_b)| {
-                quad_a == quad_b && background_a == background_b
-            },
+            |a, b| a == b,
         );
 
         let text = damage::diff(

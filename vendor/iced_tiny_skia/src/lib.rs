@@ -64,6 +64,16 @@ impl Renderer {
         self.layers.as_slice()
     }
 
+    /// Draw a set of flat editor highlight rectangles as a single damage item.
+    pub fn fill_editor_highlights(
+        &mut self,
+        rectangles: Vec<Rectangle>,
+        color: Color,
+    ) {
+        let (layer, transformation) = self.layers.current_mut();
+        layer.draw_highlights(rectangles, color, transformation);
+    }
+
     pub fn draw(
         &mut self,
         pixels: &mut tiny_skia::PixmapMut<'_>,
@@ -115,15 +125,35 @@ impl Renderer {
 
                 if !layer.quads.is_empty() {
                     let render_span = debug::render(debug::Primitive::Quad);
-                    for (quad, background) in &layer.quads {
-                        self.engine.draw_quad(
-                            quad,
-                            background,
-                            Transformation::scale(scale_factor),
-                            pixels,
-                            clip_mask,
-                            layer_bounds,
-                        );
+                    let scale = Transformation::scale(scale_factor);
+                    for entry in &layer.quads {
+                        match entry {
+                            layer::QuadEntry::Quad(quad, background) => {
+                                self.engine.draw_quad(
+                                    quad,
+                                    background,
+                                    scale,
+                                    pixels,
+                                    clip_mask,
+                                    layer_bounds,
+                                );
+                            }
+                            layer::QuadEntry::Highlights {
+                                bounds,
+                                rectangles,
+                                color,
+                            } => {
+                                if (*bounds * scale).intersects(&layer_bounds) {
+                                    engine::draw_highlights(
+                                        rectangles,
+                                        *color,
+                                        scale,
+                                        pixels,
+                                        layer_bounds,
+                                    );
+                                }
+                            }
+                        }
                     }
                     render_span.finish();
                 }
