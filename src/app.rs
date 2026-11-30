@@ -176,7 +176,7 @@ impl App {
             }
             Message::ActivateTab(id) => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                    self.active = index;
+                    self.activate(index);
                 }
                 focus(EDITOR_ID)
             }
@@ -252,12 +252,19 @@ impl App {
     }
 
     fn add_document(&mut self, document: Document) {
-        self.active = self.tabs.len();
         self.tabs.push(Tab {
             id: self.next_id,
             document,
         });
         self.next_id += 1;
+        self.activate(self.tabs.len() - 1);
+    }
+
+    fn activate(&mut self, index: usize) {
+        if index != self.active {
+            self.document_mut().invalidate_render_cache();
+            self.active = index;
+        }
     }
 
     fn picked(&mut self, path: Option<PathBuf>) -> Task<Message> {
@@ -286,7 +293,7 @@ impl App {
             .iter()
             .position(|tab| tab.document.path() == Some(&path))
         {
-            self.active = index;
+            self.activate(index);
             return Ok(());
         }
 
@@ -378,7 +385,7 @@ impl App {
         };
 
         if self.tabs[index].document.is_dirty() {
-            self.active = index;
+            self.activate(index);
             self.prompt = Some(Prompt::Unsaved(Close::Tab));
             Task::none()
         } else {
@@ -404,7 +411,7 @@ impl App {
             .iter()
             .position(|tab| tab.document.is_dirty() && !discarded.contains(&tab.id))
         {
-            self.active = index;
+            self.activate(index);
             self.prompt = Some(Prompt::Unsaved(Close::Window { id, discarded }));
             Task::none()
         } else {

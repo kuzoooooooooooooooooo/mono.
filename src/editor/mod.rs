@@ -63,6 +63,13 @@ impl Document {
         &self.content
     }
 
+    pub(crate) fn invalidate_render_cache(&mut self) {
+        // Tiny Skia can treat two live Iced 0.14 editor buffers with the
+        // same dimensions and font as equal. A zero scroll expires the old
+        // buffer's rendering reference while preserving its text and view.
+        self.content.perform(Action::Scroll { lines: 0 });
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -183,7 +190,7 @@ fn longest_line(text: &str) -> usize {
             line.chars()
                 .map(|ch| match ch {
                     '\t' => 8,
-                    ch if ch.is_ascii() => 1,
+                    ch if ch.len_utf8() <= 2 => 1,
                     _ => 2,
                 })
                 .sum()

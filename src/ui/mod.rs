@@ -40,7 +40,8 @@ fn editor_area(app: &App) -> Element<'_, Message> {
 
     responsive(move |size| {
         let columns = app.document().longest_line() as f32;
-        let width = (columns * editor_size(app) + 32.0).max(size.width);
+        // Consolas and the Linux monospace are narrower than a full em.
+        let width = (columns * editor_size(app) * 0.65 + 32.0).max(size.width);
         scrollable(editor(app, Some(width)))
             .width(Fill)
             .height(Fill)
