@@ -12,28 +12,42 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
+      # The repository name ends in a period, which breaks the runner's
+      # default Windows workspace path. Fetch the exact event commit in TEMP.
+      - name: Check out the event commit
+        working-directory: ${{ runner.temp }}
+        run: |
+          git init --quiet mono-notepad-src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C mono-notepad-src fetch --quiet --depth=1 "${env:GITHUB_SERVER_URL}/${env:GITHUB_REPOSITORY}.git" "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C mono-notepad-src checkout --quiet --detach FETCH_HEAD
 
       - name: Install stable Rust for Windows x64
+        working-directory: ${{ runner.temp }}
         run: |
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup default stable-x86_64-pc-windows-msvc
 
       - name: Check formatting
+        working-directory: ${{ runner.temp }}\mono-notepad-src
         run: cargo fmt --check
 
       - name: Lint
+        working-directory: ${{ runner.temp }}\mono-notepad-src
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
+        working-directory: ${{ runner.temp }}\mono-notepad-src
         run: cargo test --locked
 
       - name: Build release executable
+        working-directory: ${{ runner.temp }}\mono-notepad-src
         run: cargo build --release --locked
 
       - name: Stage Windows executable and notices
+        working-directory: ${{ runner.temp }}\mono-notepad-src
         run: |
           New-Item -ItemType Directory -Force -Path dist
           Copy-Item target/release/mono-notepad.exe, THIRD_PARTY_NOTICES.txt -Destination dist
@@ -42,5 +56,5 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: mono-notepad-windows-x64
-          path: dist/
+          path: ${{ runner.temp }}/mono-notepad-src/dist/
           if-no-files-found: error
