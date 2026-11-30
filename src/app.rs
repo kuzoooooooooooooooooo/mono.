@@ -339,7 +339,13 @@ impl App {
     }
 
     fn write(&mut self, path: &Path) -> std::io::Result<()> {
+        let is_current_path = self.document().path() == Some(path);
         let path = platform::save_path(path)?;
+        if is_current_path && self.document().path() != Some(&path) {
+            return Err(std::io::Error::other(
+                "The file path changed on disk. Use Save As.",
+            ));
+        }
         if self
             .tabs
             .iter()
@@ -548,5 +554,26 @@ mod tests {
         assert!(app.notice().is_none());
         assert!(app.document().path().is_none());
         assert_eq!(std::fs::read(path).unwrap(), b"xbefore");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_refuses_a_file_path_redirected_after_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memo.txt");
+        let other = directory.path().join("other.txt");
+        std::fs::write(&path, b"before").unwrap();
+        std::fs::write(&other, b"keep").unwrap();
+        let (mut app, _) = App::boot();
+        app.open(&path).unwrap();
+        insert(&mut app, 'x');
+
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let _ = app.update(Message::Command(Command::Save));
+
+        assert!(matches!(app.notice(), Some(Notice::Error(_))));
+        assert!(app.document().is_dirty());
+        assert_eq!(std::fs::read(other).unwrap(), b"keep");
     }
 }
