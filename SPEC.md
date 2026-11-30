@@ -1,6 +1,6 @@
-# mono.notepad · Phase 03
+# mono.notepad · Phase 03.1
 
-Version **0.1.0-alpha.3** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.3.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
@@ -25,7 +25,7 @@ The existing Windows dependency licenses are supplemented by caseless (MIT) and 
 - The editor uses LF internally and tracks the original LF, CRLF, or CR for each surviving line break. An inserted break uses the first ending found in the file, or CRLF if there is none. If editing places a lone CR directly before a lone LF, the LF is expanded to CRLF to keep both logical breaks on reopening.
 - A path and save baseline are updated only after the complete output is written and persisted. On ordinary Save, a known external change or deletion produces an error. There is a narrow race between checking the destination and replacing it. Replacement may change file identity, hard-link relationships, or filesystem metadata beyond basic permissions.
 - Canonical paths prevent opening or saving over another tab backed by the same path. Confirming Discard while closing the window advances to the next unsaved document. Canceling the window close keeps all open tabs and any edits still unsaved.
-- History caps each undo and redo stack at 100 entries or 4 MiB of text and line endings, retaining at least one snapshot. Wrap and zoom apply across tabs. Zoom ranges from 50% to 200%.
+- History caps each undo and redo stack at 100 entries or 4 MiB of stored payload, retaining at least one operation. Common changes store UTF-8 text and line-ending splices. Large or widely distributed changes can use shared before and after snapshots. Wrap and zoom apply across tabs. Zoom ranges from 50% to 200%.
 
 ## Window, menus, and tabs
 
@@ -58,14 +58,14 @@ Iced attempts per-monitor Windows DPI awareness and rasterizes at the physical s
 ## Find, Replace, and Go to Line
 
 - Ctrl+F focuses the inline Find field and selects its existing query. A short, single-line editor selection can seed a newly opened panel. Ctrl+H opens with Replace expanded. F3 and Shift+F3 step through matches and wrap. Enter in Find advances. Escape follows the menu, dialog, and Find dismissal order.
-- Literal search uses the active tab. Query and option changes update results. The tab ID and text revision invalidate stale offsets. A case-folded copy is reused between queries for the current revision and released on tab change or closing Find. Search highlights only the visible portion of the document. The current match uses a distinct fill. It is revealed in full when it fits the viewport, with panning on either axis. The editor caret stays in place.
+- Literal search uses the active tab. Query and option changes update results. The tab ID and text revision invalidate stale offsets. Short ASCII-insensitive queries read the original text directly. Unicode and long ASCII queries can reuse a folded copy for the current revision. The cache is released when Find closes, its query is cleared, or the active document changes. Match offsets use compact storage for documents fitting 32-bit byte positions. Search highlights only the visible portion of the document. The current match uses a distinct fill. It is revealed in full when it fits the viewport, with panning on either axis. The editor caret stays in place.
 - Case-insensitive search uses Unicode default full case folding. It maps expansions such as `ß` to ranges in the original UTF-8 and accepts only complete source scalars. It uses locale-independent rules, so Turkish locale-specific folding and canonical normalization are outside scope. Whole word requires a boundary at each edge using Unicode identifier-continuation characters, which include combining marks and underscores. It has no locale-specific segmentation or regular expressions.
 - Replace uses the current match, and Replace all uses a stable set of nonoverlapping matches from the same revision. Both support an empty replacement and preserve the BOM and the line endings of unaffected text. Replace all is one undo step. Changes stay in the editor until explicitly saved.
 - Ctrl+G opens Go to Line. It accepts positive logical lines, including line 1 in an empty document and the last empty line after a trailing newline. Successful navigation places the caret at the start of the line, reveals it, and focuses the editor.
 
 ## Performance and alpha limits
 
-Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer, save baseline, and bounded snapshots and scans text on edits. Initial search, Replace all, and first shaping of an extremely long line can take longer on large documents. Iced retains layout for visited lines. Linux measurements give development comparisons only.
+Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer and save baseline. Common edits use reversible history deltas and large edits can retain shared snapshots. Edits still scan contiguous text for statistics and exact dirty detection. Initial search, Replace all, and first shaping of an extremely long line can take longer on large documents. The editor retains visible layout and a nearby scrolling margin. Linux measurements give development comparisons only.
 
 Custom caption controls use Iced widgets. The native Windows 11 Snap Layouts flyout on maximize-button hover and native screen-reader exposure for the custom controls are unavailable. Iced/Winit delegate normal movement and resizing to the OS. Windows edge Snap, keyboard Snap shortcuts, mixed-DPI monitor transitions, and taskbar work-area behavior require Windows desktop verification. Builds are unsigned, and this phase has no installer, crash recovery, autosave, session restoration, or live reload for external edits.
 
@@ -81,6 +81,72 @@ A Linux x86-64 release microbenchmark measured 200 pointer drags that each chang
 In the paired release runs, the approximately 10 MB selection generated over 129,000 rectangles in Phase 02.3 and at most nine in Phase 03. These timings isolate CPU work in the editor. A separate eight-second Linux X11 idle sample with three blank tabs measured 6,620,968 executable bytes, 13,036 KiB RSS, and 90 ms of process CPU for Phase 02.3, and 6,824,016 bytes, 13,024 KiB RSS, and 150 ms for the Phase 03 highlight-batching build. Each idle measurement is one sample from the same host.
 
 For a 10,595,000-byte Linux sample with 390,000 literal matches, the first Unicode-insensitive query spent 83.4 ms inside the search routine. The median of five queries reusing the folded document was 3.4 ms. In a separate Linux X11 single-run comparison with 39,000 matches, batching search backgrounds changed query-to-paint from 455 to 153 ms and drag-to-paint from 323 to 142 ms. These wall-clock samples include X11 input delivery, software painting, and screenshot polling. Cold startup and manual Windows desktop performance remain unmeasured.
+
+## Phase 03.1 memory profile
+
+The owner reported 6.8 MB for an empty Windows process, 134.4 MB for mono.notepad with the 5 MiB fixture, and 106.1 MB for Windows Notepad with the same fixture. These are the owner's Task Manager observations. Windows desktop measurements for Phase 03.1 remain pending. The target is under 50 MB with this file on Windows. The Linux data below use different counters.
+
+The exact fixture has 5,242,880 bytes, 298,938 logical lines, 298,937 LF separators, and SHA-256 `daad58b316d89983074fda92caee805c95cb292f13036ca6688f0dac552aff4e`. It has no BOM or final newline. [Fixture generator](tools/generate-memory-fixture.py)
+
+### Allocation breakdown
+
+A Linux x86-64 release probe counted live Rust allocation requests after warming fonts with a small document. It excluded the fixture bytes read by the probe, GUI surfaces, allocation rounding and fragmentation, and allocator-reserved pages. Peaks count coexisting Rust requests during growth or temporary copies. The desktop RSS samples include process pages and are reported separately.
+
+- Cosmic Text's record was 248 bytes, including 120 bytes of default attributes and inline cache state. The 524,288-slot capacity reserved 124 MiB of requested line storage, of which 70.7 MiB was the initialized records. Separate line strings requested another 4.7 MiB before allocator overhead.
+- Phase 03.1 uses 56-byte records. The 298,938 exact slots request 16.0 MiB. Lines share UTF-8 backing storage and an attributes list and allocate layout state lazily. Editing materializes affected lines. The editor can retain the original backing allocation while untouched lines still refer to it.
+- Viewport storage fell from 16.0 to 2.53 MiB. Compact line measurements have exact logical indices and summaries over 64-line blocks. Jumps use the block tree and inspect at most one block. Previously visited measurements remain after glyph eviction.
+- The clean normalized document and saved state share text with native line slices. LF files reuse the file-read allocation and uniform line endings use a kind and count. The 32-bit line starts use 1.14 MiB on the fixture, with a native-width fallback for larger byte positions. Column checkpoints are allocated only for long lines.
+- On the warm ASCII probe, dropping the document left about 3 KiB of additional live requests. Desktop RSS can remain higher after closure due to resident pages retained by the allocator, fonts, and renderer. A 1000 × 700 32-bit frame itself is 2.67 MiB before alpha masks and compositor buffers. Process RSS alone does not attribute retained pages to these components.
+
+| Exact fixture stage, live Rust heap in MiB | Phase 03 | Phase 03.1 |
+| --- | ---: | ---: |
+| Native editor constructed | 128.7 | 21.0 |
+| Native editor with viewport laid out | 144.8 | 23.6 |
+| Native editor after 240 scrollbar jumps | 177.1 | 24.3 |
+| Document and saved state constructed, including native editor | 143.5 | 22.1 |
+| Find active with 287,442 results | 156.5 | 26.1 |
+| Find closed | 143.5 | 22.1 |
+| One character edited | 152.3 | 27.1 |
+| Undo live | 152.3 | 22.1 |
+| Undo request peak | 342.4 | 32.1 |
+| Document opening request peak | 199.6 | 22.1 |
+
+The same probe took 349.7 ms and 235.4 ms for 240 jumps, 89 and 90 µs for 200 already-laid-out drag updates, and 9.28 and 6.65 ms for the first ASCII query. This excludes OS input and rendering latency. Layout can be recomputed when returning outside the cache margin. Very long individual lines still need their own shaping and glyph storage. Wide Unicode queries, dirty text revisions, and bulk history can temporarily use additional memory.
+
+The warm probe also advanced from top to bottom in overlapping viewports. Phase 03 retained 298,938 shaped lines and 1,416.5 MiB of live requests. Phase 03.1 retained 150 shaped lines and 24.2 MiB. The synthetic sweep took 15.4 and 20.6 seconds, respectively. Eviction adds work when revisiting lines and trades cache throughput for bounded memory. This sweep measures continuous shaping without OS presentation or human input.
+
+### Linux desktop benchmarks
+
+The same Debian x86-64 host ran the two release builds with Xorg, a 1000 × 700 window, default 15 px monospace and wrap enabled except for the long single-line test. A scripted picker selected local fixtures. The open interval runs from the picker handing off the path to the first changed tab frame. RSS is sampled from `/proc` approximately every 14 ms during settling and may miss shorter peaks. Values show the median and range across three runs per build for the first opening of the exact file and its edit cycle.
+
+| Exact 5 MiB fixture, RSS MiB | Phase 03 | Phase 03.1 |
+| --- | ---: | ---: |
+| Before opening | 12.7 (12.7–16.6) | 12.6 (12.6–14.7) |
+| Peak sampled while opening | 122.6 (122.5–123.4) | 38.4 (38.4–39.4) |
+| Settled after opening | 122.6 (122.5–123.4) | 38.4 (38.4–39.4) |
+| After scrollbar drag | 126.5 (126.3–127.3) | 39.2 (39.2–39.6) |
+| Find active | 139.9 (139.7–140.7) | 41.9 (41.8–42.8) |
+| Find closed | 135.5 (135.3–136.3) | 39.7 (39.6–40.6) |
+| After inserting one character | 138.2 (138.0–139.0) | 44.2 (44.1–44.6) |
+| Undo peak sampled | 213.4 (213.2–214.2) | 40.3 (40.3–40.7) |
+| After undo | 142.7 (142.5–143.5) | 40.3 (40.3–40.7) |
+| Redo peak sampled | 228.9 (228.7–229.2) | 45.3 (45.3–45.7) |
+| After closing | 56.8 (37.4–57.0) | 17.2 (17.2–17.6) |
+
+Median open-to-first-paint was 483 ms (283–593) against 167 ms (110–213). Both builds used a median 60 ms of process CPU over about three seconds with a focused blank document. The executables were 6,824,872 and 6,863,480 bytes. An isolated Replace All run on the fixture sampled peaks of 243.0 and 44.8 MiB. Its undo sampled peaks of 241.6 and 60.0 MiB, and its redo sampled 241.6 and 60.8 MiB. Those stages still include whole-document work for a widely distributed operation.
+
+| Additional fixture or state, settled RSS MiB | Phase 03 | Phase 03.1 |
+| --- | ---: | ---: |
+| Empty document | 12.7 | 12.6 |
+| Small UTF-8 | 14.4 | 14.2 |
+| 1 MiB numbered Unicode and Cyrillic lines | 22.4 | 16.6 |
+| 10 MiB varied lines | 75.1 | 28.4 |
+| 174 KB single unwrapped line, fresh process | 58.6 | 58.4 |
+| 50 MiB varied lines | 210.3 | 113.7 |
+| 5 MiB and 10 MiB open together after the 50 MiB case | 181.7 | 69.6 |
+| Closed after three repeated 5 MiB cycles in that process | 85.2 | 69.6 |
+
+The additional matrix uses one run per build and later cases can reflect allocator pages retained from earlier ones. The nearly unchanged fresh long-line result isolates the cost of laying out and caching one unusually large visual line. Windows working set and private memory can be sampled using the built-in counters. [Windows benchmark instructions](README.md#compare-memory-on-windows)
 
 ## Roadmap
 

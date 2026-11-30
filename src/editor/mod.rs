@@ -1,16 +1,17 @@
 mod encoding;
+mod history;
 pub mod search;
 
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
 use iced_graphics::text::editor::Viewport;
 
 pub use encoding::EncodingError;
 use encoding::{Buffer, Ending};
+use history::History;
 
 const HISTORY_STEPS: usize = 100;
 const HISTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -23,17 +24,12 @@ pub struct Document {
     has_bom: bool,
     preferred_ending: Ending,
     characters: usize,
-    line_starts: Vec<usize>,
+    line_starts: LineStarts,
     column_checkpoints: Vec<(usize, usize)>,
     revision: u64,
     dirty: bool,
-    undo: VecDeque<Snapshot>,
-    redo: VecDeque<Snapshot>,
-}
-
-struct Snapshot {
-    buffer: Buffer,
-    cursor: Cursor,
+    undo: VecDeque<History>,
+    redo: VecDeque<History>,
 }
 
 impl Default for Document {
@@ -44,14 +40,18 @@ impl Default for Document {
 
 impl Document {
     pub fn from_bytes(path: PathBuf, bytes: &[u8]) -> Result<Self, EncodingError> {
+        Self::from_owned_bytes(path, bytes.to_vec())
+    }
+
+    pub(crate) fn from_owned_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self, EncodingError> {
         let (buffer, has_bom) = Buffer::decode(bytes)?;
         Ok(Self::new(buffer, has_bom, Some(path)))
     }
 
     fn new(buffer: Buffer, has_bom: bool, path: Option<PathBuf>) -> Self {
-        let (line_starts, column_checkpoints) = index_lines(&buffer.text);
+        let (line_starts, column_checkpoints) = index_lines(&buffer.text, buffer.lines());
         Self {
-            content: Content::with_text(&buffer.text),
+            content: content_for(&buffer),
             saved: buffer.clone(),
             preferred_ending: buffer.preferred_ending(),
             characters: buffer.text.chars().count(),
@@ -130,10 +130,7 @@ impl Document {
     }
 
     pub fn line_start(&self, line: usize) -> usize {
-        self.line_starts
-            .get(line)
-            .copied()
-            .unwrap_or(self.text().len())
+        self.line_starts.get(line).unwrap_or(self.text().len())
     }
 
     fn offset_of(&self, position: Position) -> usize {
@@ -141,27 +138,26 @@ impl Document {
     }
 
     fn position_of(&self, offset: usize) -> Position {
-        let line = self
-            .line_starts
-            .partition_point(|start| *start <= offset)
-            .saturating_sub(1);
+        let line = self.line_starts.position_of(offset);
         Position {
             line,
-            column: offset - self.line_starts[line],
+            column: offset - self.line_start(line),
         }
     }
 
     pub(crate) fn replace(
         &mut self,
-        ranges: &[Range<usize>],
+        ranges: impl IntoIterator<Item = Range<usize>>,
         replacement: &str,
     ) -> Result<bool, EncodingError> {
         if replacement.contains('\0') {
             return Err(EncodingError::NullCharacter);
         }
-        if ranges.is_empty() {
+        let mut ranges = ranges.into_iter().peekable();
+        let Some(first) = ranges.peek() else {
             return Ok(false);
-        }
+        };
+        let first = first.start;
         let normalized;
         let replacement = if replacement.contains('\r') {
             normalized = Buffer::parse(replacement);
@@ -176,21 +172,23 @@ impl Document {
             return Ok(false);
         }
         let cursor = self.content.cursor();
-        let target_byte = ranges[0].start + replacement.len();
-        self.content = Content::with_text(&new.text);
-        let previous = std::mem::replace(&mut self.buffer, new);
+        let target_byte = first + replacement.len();
+        let previous = self.buffer.clone();
+        let mut history = History::new(previous, &new, cursor, cursor);
+        if let Some((range, text)) = history.native_edit(false) {
+            self.edit_native(range, text);
+        } else {
+            self.content = content_for(&new);
+        }
+        self.buffer = new;
         self.refresh_stats();
-        self.content.move_to(Cursor {
+        let after = Cursor {
             position: self.position_of(target_byte),
             selection: None,
-        });
-        push_history(
-            &mut self.undo,
-            Snapshot {
-                buffer: previous,
-                cursor,
-            },
-        );
+        };
+        self.content.move_to(after);
+        history.after_cursor = after;
+        push_history(&mut self.undo, history);
         self.redo.clear();
         Ok(true)
     }
@@ -262,7 +260,7 @@ impl Document {
                 return Err(EncodingError::NullCharacter);
             }
             Action::Edit(Edit::Paste(text)) if text.contains('\r') => {
-                Action::Edit(Edit::Paste(Arc::new(Buffer::parse(&text).text)))
+                Action::Edit(Edit::Paste(Buffer::parse(&text).text))
             }
             action => action,
         };
@@ -272,13 +270,23 @@ impl Document {
         }
 
         let cursor = self.content.cursor();
+        let capacity = self.buffer.text.len().saturating_add(match &action {
+            Action::Edit(Edit::Paste(text)) => text.len(),
+            _ => 4,
+        });
         self.content.perform(action);
-        let text = self.content.text();
-        if text != self.buffer.text {
+        let text = self
+            .content
+            .with_editor(|editor| editor.plain_text(capacity));
+        if text != *self.buffer.text {
             let caret = byte_offset(&text, self.content.cursor().position);
             let new = self.buffer.edited(text, caret, self.preferred_ending);
             let buffer = std::mem::replace(&mut self.buffer, new);
-            push_history(&mut self.undo, Snapshot { buffer, cursor });
+            let after = self.content.cursor();
+            push_history(
+                &mut self.undo,
+                History::new(buffer, &self.buffer, cursor, after),
+            );
             self.redo.clear();
             self.refresh_stats();
         }
@@ -294,33 +302,56 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        if let Some(snapshot) = self.undo.pop_back() {
-            let previous = self.restore(snapshot);
-            push_history(&mut self.redo, previous);
+        if let Some(mut change) = self.undo.pop_back() {
+            change.after_cursor = self.content.cursor();
+            self.restore(&change, true);
+            push_history(&mut self.redo, change);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(snapshot) = self.redo.pop_back() {
-            let previous = self.restore(snapshot);
-            push_history(&mut self.undo, previous);
+        if let Some(mut change) = self.redo.pop_back() {
+            change.before_cursor = self.content.cursor();
+            self.restore(&change, false);
+            push_history(&mut self.undo, change);
         }
     }
 
-    fn restore(&mut self, snapshot: Snapshot) -> Snapshot {
-        let cursor = self.content.cursor();
-        self.content = Content::with_text(&snapshot.buffer.text);
-        self.content.move_to(snapshot.cursor);
-        let buffer = std::mem::replace(&mut self.buffer, snapshot.buffer);
+    fn edit_native(&mut self, range: Range<usize>, replacement: &str) {
+        if range.is_empty() && replacement.is_empty() {
+            return;
+        }
+        let start = self.position_of(range.start);
+        let end = self.position_of(range.end);
+        self.content
+            .with_editor_mut(|editor| editor.replace_plain_range(start, end, replacement));
+    }
+
+    fn restore(&mut self, change: &History, undo: bool) {
+        let updated = change.apply(&self.buffer, undo);
+        if let Some((range, replacement)) = change.native_edit(undo) {
+            self.edit_native(range, replacement);
+        } else {
+            self.content = content_for(&updated);
+        }
+        self.buffer = updated;
+        self.content.move_to(if undo {
+            change.before_cursor
+        } else {
+            change.after_cursor
+        });
         self.refresh_stats();
-        Snapshot { buffer, cursor }
     }
 
     fn refresh_stats(&mut self) {
         self.characters = self.buffer.text.chars().count();
-        (self.line_starts, self.column_checkpoints) = index_lines(&self.buffer.text);
+        (self.line_starts, self.column_checkpoints) =
+            index_lines(&self.buffer.text, self.buffer.lines());
         self.revision = self.revision.wrapping_add(1);
         self.dirty = self.buffer != self.saved;
+        if !self.dirty {
+            self.buffer = self.saved.clone();
+        }
     }
 }
 
@@ -336,12 +367,48 @@ pub fn logical_line(input: &str, line_count: usize) -> Option<usize> {
         .filter(|line| *line < line_count)
 }
 
-fn index_lines(text: &str) -> (Vec<usize>, Vec<(usize, usize)>) {
-    let mut starts = Vec::new();
+fn content_for(buffer: &Buffer) -> Content {
+    Content::from_editor(iced_graphics::text::Editor::with_shared_text(
+        buffer.text.clone(),
+        buffer.lines(),
+    ))
+}
+
+enum LineStarts {
+    Compact(Vec<u32>),
+    Wide(Vec<usize>),
+}
+
+impl LineStarts {
+    fn get(&self, index: usize) -> Option<usize> {
+        match self {
+            Self::Compact(starts) => starts.get(index).map(|start| *start as usize),
+            Self::Wide(starts) => starts.get(index).copied(),
+        }
+    }
+
+    fn position_of(&self, offset: usize) -> usize {
+        let count = match self {
+            Self::Compact(starts) => starts.partition_point(|start| (*start as usize) <= offset),
+            Self::Wide(starts) => starts.partition_point(|start| *start <= offset),
+        };
+        count.saturating_sub(1)
+    }
+}
+
+fn index_lines(text: &str, count: usize) -> (LineStarts, Vec<(usize, usize)>) {
+    let mut starts = if u32::try_from(text.len()).is_ok() {
+        LineStarts::Compact(Vec::with_capacity(count))
+    } else {
+        LineStarts::Wide(Vec::with_capacity(count))
+    };
     let mut checkpoints = Vec::new();
     let mut start = 0;
     for line in text.split('\n') {
-        starts.push(start);
+        match &mut starts {
+            LineStarts::Compact(starts) => starts.push(start as u32),
+            LineStarts::Wide(starts) => starts.push(start),
+        }
         if line.len() > 512 {
             let mut last = 0;
             for (column, (byte, _)) in line.char_indices().enumerate() {
@@ -367,12 +434,12 @@ fn byte_offset(text: &str, position: Position) -> usize {
     (start + position.column).min(text.len())
 }
 
-fn push_history(history: &mut VecDeque<Snapshot>, snapshot: Snapshot) {
-    history.push_back(snapshot);
-    let mut bytes: usize = history.iter().map(|state| state.buffer.byte_size()).sum();
+fn push_history(history: &mut VecDeque<History>, change: History) {
+    history.push_back(change);
+    let mut bytes: usize = history.iter().map(History::byte_size).sum();
     while history.len() > 1 && (history.len() > HISTORY_STEPS || bytes > HISTORY_BYTES) {
         if let Some(state) = history.pop_front() {
-            bytes -= state.buffer.byte_size();
+            bytes -= state.byte_size();
         }
     }
 }
@@ -401,12 +468,70 @@ mod tests {
     }
 
     #[test]
+    fn clean_document_shares_text_and_reuses_the_saved_version_after_undo() {
+        let mut document = document("Київ\nsecond\n");
+        assert!(std::sync::Arc::ptr_eq(
+            &document.buffer.text,
+            &document.saved.text
+        ));
+        let original = document.saved.text.clone();
+        document.goto_line("2");
+        document
+            .perform(Action::Select(iced::widget::text_editor::Motion::Right))
+            .unwrap();
+        let before = document.content.cursor();
+        document.perform(Action::Edit(Edit::Insert('é'))).unwrap();
+        let after = document.content.cursor();
+        assert_eq!(document.text(), "Київ\néecond\n");
+        document.undo();
+        assert!(std::sync::Arc::ptr_eq(&document.buffer.text, &original));
+        assert_eq!(document.content.cursor(), before);
+        assert_eq!(document.content.text(), document.text());
+        document.redo();
+        assert_eq!(document.content.cursor(), after);
+        assert_eq!(document.content.text(), document.text());
+    }
+
+    #[test]
+    fn viewport_jumps_release_distant_layouts_and_keep_block_geometry() {
+        let source = "word ".repeat(24) + "\n";
+        let mut document = document(&source.repeat(4000));
+        layout(&mut document, 170.0, 90.0, 15.0, Wrapping::WordOrGlyph);
+        for step in 0u16..120 {
+            let view = document.viewport();
+            document.scroll_to(
+                0.0,
+                (view.content.height - view.size.height) * f32::from(step) / 119.0,
+            );
+        }
+        document.content.with_editor(|editor| {
+            assert!(editor.buffer().scroll().line > 3900);
+            let resident = editor
+                .buffer()
+                .lines
+                .iter()
+                .filter(|line| line.shape_opt().is_some())
+                .count();
+            assert!(resident <= 192, "{resident}");
+        });
+        document.scroll_to(0.0, 0.0);
+        assert_eq!(document.viewport().offset, Point::ORIGIN);
+        document.content.with_editor(|editor| {
+            assert_eq!(editor.buffer().layout_runs().next().unwrap().line_i, 0);
+        });
+    }
+
+    #[test]
     fn mixed_endings_and_bom_survive_replace_all_and_undo_redo() {
         let original = "\u{feff}Київ\r\nA\rКИЇВ\n\nfoo Kyiv\r";
         let mut document = document(original);
         let mut results = search::Results::default();
         results.update(document.text(), "київ", search::Options::default(), 0);
-        assert!(document.replace(&results.ranges, "місто\nclose").unwrap());
+        assert!(
+            document
+                .replace(results.ranges.iter(), "місто\nclose")
+                .unwrap()
+        );
         let replaced = "\u{feff}місто\r\nclose\r\nA\rмісто\r\nclose\n\nfoo Kyiv\r";
         assert_eq!(document.bytes(), replaced.as_bytes());
         assert_eq!(document.saved_bytes(), original.as_bytes());
@@ -420,20 +545,38 @@ mod tests {
     }
 
     #[test]
+    fn bulk_replace_can_undo_and_redo_without_touching_saved_bytes() {
+        let original = "\u{feff}".to_owned() + &"old Київ\r\nunaffected\n".repeat(200);
+        let expected = original.replace("old", "new");
+        let mut document = document(&original);
+        let mut results = search::Results::default();
+        results.update(document.text(), "old", search::Options::default(), 0);
+        assert!(document.replace(results.ranges.iter(), "new").unwrap());
+        assert!(document.is_dirty());
+        assert_eq!(document.bytes(), expected.as_bytes());
+        assert_eq!(document.saved_bytes(), original.as_bytes());
+        document.undo();
+        assert!(!document.can_undo() && !document.is_dirty());
+        assert_eq!(document.bytes(), original.as_bytes());
+        document.redo();
+        assert_eq!(document.bytes(), expected.as_bytes());
+    }
+
+    #[test]
     fn replacement_is_literal_on_the_original_matches_and_supports_deletion() {
         let mut document = document("aaaa\rthree\n🙂!");
         let mut results = search::Results::default();
         results.update(document.text(), "aa", search::Options::default(), 0);
-        assert!(document.replace(&results.ranges, "aaa").unwrap());
+        assert!(document.replace(results.ranges.iter(), "aaa").unwrap());
         assert_eq!(document.bytes(), "aaaaaa\rthree\n🙂!".as_bytes());
         results.clear();
         results.update(document.text(), "🙂", search::Options::default(), 0);
-        assert!(document.replace(&results.ranges, "").unwrap());
+        assert!(document.replace(results.ranges.iter(), "").unwrap());
         assert_eq!(document.bytes(), b"aaaaaa\rthree\n!");
         assert_eq!(document.cursor_offset(), "aaaaaa\nthree\n".len());
-        assert_eq!(document.replace(&[], "unused"), Ok(false));
+        assert_eq!(document.replace([], "unused"), Ok(false));
         assert_eq!(
-            document.replace(std::slice::from_ref(&(0..1)), "\0"),
+            document.replace(std::iter::once(0..1), "\0"),
             Err(EncodingError::NullCharacter)
         );
     }

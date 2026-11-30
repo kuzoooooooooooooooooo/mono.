@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range};
+use std::{fmt, ops::Range, sync::Arc};
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -28,12 +28,66 @@ pub(super) enum Ending {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Buffer {
-    pub(super) text: String,
-    endings: Vec<Ending>,
+    pub(super) text: Arc<String>,
+    pub(super) endings: Endings,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Endings {
+    Uniform(Ending, usize),
+    Mixed(Arc<Vec<Ending>>),
+}
+
+impl Endings {
+    fn uniform(ending: Ending, count: usize) -> Self {
+        Self::Uniform(if count == 0 { Ending::Lf } else { ending }, count)
+    }
+
+    fn new(endings: Vec<Ending>) -> Self {
+        let first = endings.first().copied().unwrap_or(Ending::Lf);
+        if endings.iter().all(|ending| *ending == first) {
+            Self::Uniform(first, endings.len())
+        } else {
+            Self::Mixed(Arc::new(endings))
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Uniform(_, count) => *count,
+            Self::Mixed(values) => values.len(),
+        }
+    }
+
+    pub(super) fn iter(
+        &self,
+        range: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = Ending> + ExactSizeIterator + '_ {
+        range.map(|index| match self {
+            Self::Uniform(ending, _) => *ending,
+            Self::Mixed(values) => values[index],
+        })
+    }
+
+    pub(super) fn splice(&self, at: usize, removed: usize, inserted: &[Ending]) -> Self {
+        if let Self::Uniform(ending, count) = self
+            && inserted.iter().all(|item| item == ending)
+        {
+            return Self::uniform(*ending, count - removed + inserted.len());
+        }
+        let mut values = Vec::with_capacity(self.len() - removed + inserted.len());
+        values.extend(self.iter(0..at));
+        values.extend_from_slice(inserted);
+        values.extend(self.iter(at + removed..self.len()));
+        Self::new(values)
+    }
 }
 
 impl Buffer {
     pub(super) fn parse(text: &str) -> Self {
+        if !text.contains('\r') {
+            return Self::from_lf(text.to_owned());
+        }
         let mut normalized = String::with_capacity(text.len());
         let mut endings = Vec::new();
         let mut start = 0;
@@ -54,20 +108,34 @@ impl Buffer {
 
         normalized.push_str(&text[start..]);
         Self {
-            text: normalized,
-            endings,
+            text: Arc::new(normalized),
+            endings: Endings::new(endings),
         }
     }
 
-    pub(super) fn decode(bytes: &[u8]) -> Result<(Self, bool), EncodingError> {
-        let (body, has_bom) = bytes
-            .strip_prefix(BOM)
-            .map_or((bytes, false), |body| (body, true));
-        let text = std::str::from_utf8(body).map_err(|_| EncodingError::InvalidUtf8)?;
+    fn from_lf(text: String) -> Self {
+        let count = newline_count(text.as_bytes());
+        Self {
+            text: Arc::new(text),
+            endings: Endings::Uniform(Ending::Lf, count),
+        }
+    }
+
+    pub(super) fn decode(mut bytes: Vec<u8>) -> Result<(Self, bool), EncodingError> {
+        let has_bom = bytes.starts_with(BOM);
+        if has_bom {
+            bytes.drain(..BOM.len());
+        }
+        let text = String::from_utf8(bytes).map_err(|_| EncodingError::InvalidUtf8)?;
         if text.contains('\0') {
             return Err(EncodingError::NullCharacter);
         }
-        Ok((Self::parse(text), has_bom))
+        let buffer = if text.contains('\r') {
+            Self::parse(&text)
+        } else {
+            Self::from_lf(text)
+        };
+        Ok((buffer, has_bom))
     }
 
     pub(super) fn encode(&self, has_bom: bool) -> Vec<u8> {
@@ -76,9 +144,13 @@ impl Buffer {
             bytes.extend_from_slice(BOM);
         }
 
+        if matches!(self.endings, Endings::Uniform(Ending::Lf, _)) {
+            bytes.extend_from_slice(self.text.as_bytes());
+            return bytes;
+        }
         let mut lines = self.text.split('\n');
         bytes.extend_from_slice(lines.next().unwrap_or_default().as_bytes());
-        for (ending, line) in self.endings.iter().zip(lines) {
+        for (ending, line) in self.endings.iter(0..self.endings.len()).zip(lines) {
             bytes.extend_from_slice(match ending {
                 Ending::Lf => b"\n",
                 Ending::CrLf => b"\r\n",
@@ -90,7 +162,10 @@ impl Buffer {
     }
 
     pub(super) fn preferred_ending(&self) -> Ending {
-        self.endings.first().copied().unwrap_or(Ending::CrLf)
+        self.endings
+            .iter(0..self.endings.len())
+            .next()
+            .unwrap_or(Ending::CrLf)
     }
 
     pub(super) fn lines(&self) -> usize {
@@ -103,7 +178,7 @@ impl Buffer {
 
     pub(super) fn replaced(
         &self,
-        ranges: &[Range<usize>],
+        ranges: impl Iterator<Item = Range<usize>>,
         replacement: &str,
         preferred: Ending,
     ) -> Self {
@@ -116,14 +191,15 @@ impl Buffer {
             let before = &self.text[byte..range.start];
             let unchanged_end = ending_index + newline_count(before.as_bytes());
             text.push_str(before);
-            endings.extend_from_slice(&self.endings[ending_index..unchanged_end]);
+            endings.extend(self.endings.iter(ending_index..unchanged_end));
 
             let matched = &self.text[range.clone()];
             text.push_str(replacement);
             let replaced_lines = newline_count(matched.as_bytes());
             if matched == replacement {
-                endings.extend_from_slice(
-                    &self.endings[unchanged_end..unchanged_end + replaced_lines],
+                endings.extend(
+                    self.endings
+                        .iter(unchanged_end..unchanged_end + replaced_lines),
                 );
             } else {
                 endings.extend(std::iter::repeat_n(preferred, replacement_lines));
@@ -132,9 +208,12 @@ impl Buffer {
             byte = range.end;
         }
         text.push_str(&self.text[byte..]);
-        endings.extend_from_slice(&self.endings[ending_index..]);
+        endings.extend(self.endings.iter(ending_index..self.endings.len()));
         prevent_joined_endings(&text, &mut endings);
-        Self { text, endings }
+        Self {
+            text: Arc::new(text),
+            endings: Endings::new(endings),
+        }
     }
 
     pub(super) fn edited(&self, text: String, caret_byte: usize, preferred: Ending) -> Self {
@@ -163,14 +242,28 @@ impl Buffer {
         let leading = newline_count(&old[..prefix]);
         let trailing = newline_count(&new[new.len() - suffix..]);
         let inserted = newline_count(&new[prefix..new.len() - suffix]);
+        if let Endings::Uniform(ending, _) = self.endings
+            && (inserted == 0 || preferred == ending)
+        {
+            return Self {
+                text: Arc::new(text),
+                endings: Endings::uniform(ending, leading + inserted + trailing),
+            };
+        }
         let mut endings = Vec::with_capacity(leading + inserted + trailing);
-        endings.extend_from_slice(&self.endings[..leading]);
+        endings.extend(self.endings.iter(0..leading));
         endings.extend(std::iter::repeat_n(preferred, inserted));
-        endings.extend_from_slice(&self.endings[self.endings.len() - trailing..]);
+        endings.extend(
+            self.endings
+                .iter(self.endings.len() - trailing..self.endings.len()),
+        );
 
         prevent_joined_endings(&text, &mut endings);
 
-        Self { text, endings }
+        Self {
+            text: Arc::new(text),
+            endings: Endings::new(endings),
+        }
     }
 }
 

@@ -439,6 +439,11 @@ where
         }))
     }
 
+    /// Create content with a renderer editor that already owns the initial text.
+    pub fn from_editor(editor: R::Editor) -> Self {
+        Self(RefCell::new(Internal { editor }))
+    }
+
     /// Performs an [`Action`] on the [`Content`].
     pub fn perform(&mut self, action: Action) {
         let internal = self.0.get_mut();

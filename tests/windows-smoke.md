@@ -36,3 +36,11 @@ Run `mono-notepad.exe` from the **mono-notepad-windows-x64** artifact on Windows
 4. Replace one and all, including an empty replacement and replacement containing the query. Test one-step undo and redo after Replace all. Use a mixed-ending BOM file and compare the saved file bytes to confirm unaffected line endings and the BOM survive.
 5. Open Go to Line with Ctrl+G. Test line 1 in a blank tab, the last line after a trailing newline, a far line, a wrapped line, an empty value, zero, a negative number, overflow, and out-of-range input. Confirm Enter scrolls to the target and sends focus back to the editor.
 6. Compare larger tab, status, application menu, context menu, Settings, confirmation, and About text at native size in Dark, Light, and System. Verify that Settings ends at Font size and About displays the version and primary slogan.
+
+
+## Phase 03.1 memory and storage
+
+1. Generate the exact 5 MiB fixture and verify the SHA-256 and 298,938 logical lines. Run the Windows memory sampler for Phase 03, Phase 03.1, and Windows Notepad using fresh processes and the same settings. Keep working set, private working set, private bytes, sampled peak, lifetime peak, and CPU counters separate. See the [memory procedure](../README.md#compare-memory-on-windows).
+2. Drag the vertical thumb to both ends repeatedly, return to previously visited text, and switch between two large tabs. Exercise word wrap, zoom, Go to Line, and search navigation. Check for jumps, blank glyphs, or delayed selection as the layout cache refills.
+3. Open and close Find using a dense query and a missing query. Replace All, undo, and redo across a large group of matches. Repeat the open and close cycle and record settled memory as well as opening and edit peaks.
+4. Use a BOM file with mixed endings. Type, delete, paste Unicode, replace matches, then undo to the saved state and redo. Check cursor, selection, dirty marker, exact output bytes, external-file conflict protection, and unsaved-change confirmation.

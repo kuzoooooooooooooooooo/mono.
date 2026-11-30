@@ -42,6 +42,87 @@ impl Editor {
         Self::default()
     }
 
+    /// Build editor lines as slices of the shared, immutable document.
+    pub fn with_shared_text(source: Arc<String>, line_count: usize) -> Self {
+        let mut buffer = cosmic_text::Buffer::new_empty(cosmic_text::Metrics {
+            font_size: 1.0,
+            line_height: 1.0,
+        });
+
+        buffer.track_editor_layouts();
+        buffer.lines.reserve_exact(line_count);
+        let attrs =
+            Arc::new(cosmic_text::AttrsList::new(&cosmic_text::Attrs::new()));
+        let make_line = |range, ending| {
+            cosmic_text::BufferLine::from_shared(
+                source.clone(),
+                range,
+                ending,
+                attrs.clone(),
+                cosmic_text::Shaping::Advanced,
+            )
+        };
+        buffer.lines.extend(
+            cosmic_text::LineIter::new(source.as_str())
+                .map(|(range, ending)| make_line(range, ending)),
+        );
+        if buffer
+            .lines
+            .last()
+            .is_none_or(|line| line.ending() != cosmic_text::LineEnding::None)
+        {
+            buffer.lines.push(make_line(
+                source.len()..source.len(),
+                cosmic_text::LineEnding::None,
+            ));
+        }
+        let version = text::font_system()
+            .read()
+            .expect("Read font system")
+            .version();
+        Editor(Some(Arc::new(Internal {
+            editor: cosmic_text::Editor::new(buffer),
+            version,
+            ..Default::default()
+        })))
+    }
+
+    /// Serialize the normalized text in one pass without copying individual lines.
+    pub fn plain_text(&self, capacity: usize) -> String {
+        let mut text = String::with_capacity(capacity);
+        for (index, line) in self.buffer().lines.iter().enumerate() {
+            if index != 0 {
+                text.push('\n');
+            }
+            text.push_str(line.text());
+        }
+        text
+    }
+
+    /// Replace a normalized range without rebuilding unrelated editor lines.
+    pub fn replace_plain_range(
+        &mut self,
+        start: Position,
+        end: Position,
+        replacement: &str,
+    ) {
+        let cursor = |position: Position| {
+            cosmic_text::Cursor::new(position.line, position.column)
+        };
+        self.with_internal_mut(|internal| {
+            if start != end {
+                internal.editor.delete_range(cursor(start), cursor(end));
+            }
+            if !replacement.is_empty() {
+                let _ =
+                    internal.editor.insert_at(cursor(start), replacement, None);
+            }
+            internal.topmost_line_changed = Some(start.line);
+            internal.render_revision = internal.render_revision.wrapping_add(1);
+            internal.needs_shape = true;
+        });
+    }
+
     /// Returns the buffer of the [`Editor`].
     pub fn buffer(&self) -> &cosmic_text::Buffer {
         buffer_from_editor(&self.internal().editor)
@@ -106,6 +187,7 @@ impl Editor {
             if view.offset.y != vertical {
                 buffer.shape_until_scroll(fonts.raw(), false);
                 internal.extents.observe_visible(buffer);
+                buffer.trim_editor_layouts();
                 let (width, _) = internal.extents.size(view.line_height);
                 let mut scroll = buffer.scroll();
                 scroll.horizontal =
@@ -180,6 +262,7 @@ impl Editor {
                 }
             }
             internal.extents.observe_visible(buffer);
+            buffer.trim_editor_layouts();
             let (width, _) = internal.extents.size(view.line_height);
             let mut scroll = buffer.scroll();
             scroll.horizontal = scroll
@@ -289,44 +372,10 @@ impl editor::Editor for Editor {
     type Font = Font;
 
     fn with_text(text: &str) -> Self {
-        let mut buffer = cosmic_text::Buffer::new_empty(cosmic_text::Metrics {
-            font_size: 1.0,
-            line_height: 1.0,
-        });
-
-        // Buffer::set_text eagerly lays out every line when no viewport exists.
-        // Populate the same logical lines and defer shaping to TextEditor layout.
-        let attrs = cosmic_text::Attrs::new();
-        let make_line = |text: &str, ending| {
-            cosmic_text::BufferLine::new(
-                text,
-                ending,
-                cosmic_text::AttrsList::new(&attrs),
-                cosmic_text::Shaping::Advanced,
-            )
-        };
-        buffer.lines.extend(
-            cosmic_text::LineIter::new(text)
-                .map(|(range, ending)| make_line(&text[range], ending)),
-        );
-        if buffer
-            .lines
-            .last()
-            .is_none_or(|line| line.ending() != cosmic_text::LineEnding::None)
-        {
-            buffer
-                .lines
-                .push(make_line("", cosmic_text::LineEnding::None));
-        }
-        let version = text::font_system()
-            .read()
-            .expect("Read font system")
-            .version();
-        Editor(Some(Arc::new(Internal {
-            editor: cosmic_text::Editor::new(buffer),
-            version,
-            ..Default::default()
-        })))
+        Self::with_shared_text(
+            Arc::new(text.to_owned()),
+            text.matches(['\r', '\n']).count() + 1,
+        )
     }
 
     fn is_empty(&self) -> bool {
@@ -728,11 +777,12 @@ impl editor::Editor for Editor {
                 text::font_system().write().expect("Write font system");
             let buffer = buffer_mut_from_editor(&mut internal.editor);
             if font_changed {
+                let attrs = Arc::new(cosmic_text::AttrsList::new(
+                    &text::to_attributes(new_font),
+                ));
                 for line in &mut buffer.lines {
                     line.reset();
-                    let _ = line.set_attrs_list(cosmic_text::AttrsList::new(
-                        &text::to_attributes(new_font),
-                    ));
+                    let _ = line.set_shared_attrs(attrs.clone());
                 }
                 internal.version = fonts.version();
                 internal.font = new_font;
@@ -779,6 +829,7 @@ impl editor::Editor for Editor {
                 internal.extents.reset(buffer, fonts.raw());
             }
             internal.extents.observe_visible(buffer);
+            buffer.trim_editor_layouts();
             let (width, _) = internal.extents.size(new_line_height.0);
             let mut scroll = buffer.scroll();
             scroll.horizontal = scroll

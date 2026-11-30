@@ -1,5 +1,15 @@
 use cosmic_text::{Buffer, FontSystem, Scroll, Wrap};
 
+const BLOCK: usize = 64;
+
+// Most documents need one or two visual rows per logical line. The block
+// summaries use usize for aggregate row counts across the entire document.
+#[derive(Clone, Copy, PartialEq)]
+struct LineExtent {
+    rows: u32,
+    width: f32,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Extent {
     rows: usize,
@@ -15,18 +25,19 @@ impl Extent {
     }
 }
 
-/// An index of visual row counts and laid-out widths. Only Cosmic Text owns
-/// the current scroll position. Unshaped lines contribute provisional sizes.
+/// Compact per-line measurements with a tree over blocks. The native buffer
+/// owns the actual scroll position and measures previously unseen lines.
 #[derive(Default)]
 pub(super) struct Extents {
-    tree: Vec<Extent>,
+    lines: Vec<LineExtent>,
+    blocks: Vec<Extent>,
     leaves: usize,
     wrap: bool,
 }
 
 impl Extents {
     pub(super) fn is_empty(&self) -> bool {
-        self.tree.is_empty()
+        self.lines.is_empty()
     }
 
     pub(super) fn reset(
@@ -34,45 +45,53 @@ impl Extents {
         buffer: &mut Buffer,
         fonts: &mut FontSystem,
     ) {
-        let leaves = buffer.lines.len().max(1).next_power_of_two();
-        self.tree.clear();
-        self.tree.resize(leaves * 2, Extent::default());
-        self.leaves = leaves;
+        let count = buffer.lines.len();
+        self.lines.clear();
+        self.lines.reserve_exact(count);
+        self.leaves = count.div_ceil(BLOCK).max(1).next_power_of_two();
+        self.blocks.clear();
+        self.blocks.resize(self.leaves * 2, Extent::default());
         self.wrap = buffer.wrap() != Wrap::None;
-        let total_bytes: usize =
-            buffer.lines.iter().map(|line| line.text().len()).sum();
-        // Bound eager shaping. Large documents shape visited lines as usual.
-        let exact = total_bytes <= 32 * 1024 && buffer.lines.len() <= 512;
+
+        let exact = count <= 512
+            && buffer
+                .lines
+                .iter()
+                .map(|line| line.text().len())
+                .sum::<usize>()
+                <= 32 * 1024;
         let (width, _) = buffer.size();
         let advance = buffer.metrics().font_size * 0.57;
-
-        for index in 0..buffer.lines.len() {
+        for index in 0..count {
             if exact {
                 let _ = buffer.line_layout(fonts, index);
             }
             let line = &buffer.lines[index];
-            self.tree[leaves + index] = line
-                .layout_opt()
-                .map(|layout| extent(layout))
-                .unwrap_or_else(|| {
+            self.lines.push(line.layout_opt().map_or_else(
+                || {
                     let estimated =
                         line.text().chars().count() as f32 * advance;
-                    Extent {
+                    LineExtent {
                         rows: if self.wrap {
                             (estimated
                                 / width.unwrap_or(f32::INFINITY).max(1.0))
                             .ceil()
-                            .max(1.0) as usize
+                            .max(1.0) as u32
                         } else {
                             1
                         },
                         width: estimated,
                     }
-                });
+                },
+                |layout| extent(layout),
+            ));
         }
-        for index in (1..leaves).rev() {
-            self.tree[index] =
-                self.tree[index * 2].join(self.tree[index * 2 + 1]);
+        for (index, block) in self.lines.chunks(BLOCK).enumerate() {
+            self.blocks[self.leaves + index] = summarize(block);
+        }
+        for index in (1..self.leaves).rev() {
+            self.blocks[index] =
+                self.blocks[index * 2].join(self.blocks[index * 2 + 1]);
         }
     }
 
@@ -87,36 +106,45 @@ impl Extents {
                 continue;
             };
             let measured = extent(layout);
-            let mut node = self.leaves + run.line_i;
-            let prior = self.tree[node];
-            if measured.rows == prior.rows && measured.width == prior.width {
+            if self.lines[run.line_i] == measured {
                 continue;
             }
-            self.tree[node] = measured;
+            self.lines[run.line_i] = measured;
+            let block = run.line_i / BLOCK;
+            let first = block * BLOCK;
+            let mut node = self.leaves + block;
+            self.blocks[node] = summarize(
+                &self.lines[first..(first + BLOCK).min(self.lines.len())],
+            );
             while node > 1 {
                 node /= 2;
-                self.tree[node] =
-                    self.tree[node * 2].join(self.tree[node * 2 + 1]);
+                self.blocks[node] =
+                    self.blocks[node * 2].join(self.blocks[node * 2 + 1]);
             }
         }
     }
 
     pub(super) fn size(&self, line_height: f32) -> (f32, f32) {
-        self.tree.get(1).map_or((0.0, 0.0), |root| {
+        self.blocks.get(1).map_or((0.0, 0.0), |root| {
             let width = if self.wrap { 0.0 } else { root.width };
             (width, root.rows as f32 * line_height)
         })
     }
 
     pub(super) fn offset(&self, scroll: Scroll, line_height: f32) -> f32 {
-        if self.tree.is_empty() {
+        if self.is_empty() {
             return 0.0;
         }
-        let mut node = self.leaves + scroll.line.min(self.leaves - 1);
-        let mut rows = 0;
+        let line = scroll.line.min(self.lines.len() - 1);
+        let block = line / BLOCK;
+        let mut node = self.leaves + block;
+        let mut rows: usize = self.lines[block * BLOCK..line]
+            .iter()
+            .map(|line| line.rows as usize)
+            .sum();
         while node > 1 {
             if node % 2 == 1 {
-                rows += self.tree[node - 1].rows;
+                rows += self.blocks[node - 1].rows;
             }
             node /= 2;
         }
@@ -124,28 +152,48 @@ impl Extents {
     }
 
     pub(super) fn locate(&self, offset: f32, line_height: f32) -> (usize, f32) {
-        if self.tree.is_empty() {
+        if self.is_empty() {
             return (0, 0.0);
         }
-        let mut rows = (offset / line_height).floor() as usize;
-        rows = rows.min(self.tree[1].rows.saturating_sub(1));
+        let mut rows = ((offset / line_height).floor() as usize)
+            .min(self.blocks[1].rows.saturating_sub(1));
         let mut node = 1;
         while node < self.leaves {
             node *= 2;
-            let left = self.tree[node].rows;
+            let left = self.blocks[node].rows;
             if rows >= left {
                 rows -= left;
                 node += 1;
             }
         }
-        let residual = offset % line_height;
-        (node - self.leaves, rows as f32 * line_height + residual)
+        let first = (node - self.leaves) * BLOCK;
+        for (relative, line) in
+            self.lines[first..].iter().take(BLOCK).enumerate()
+        {
+            if rows < line.rows as usize {
+                return (
+                    first + relative,
+                    rows as f32 * line_height + offset % line_height,
+                );
+            }
+            rows -= line.rows as usize;
+        }
+        unreachable!("block row count matches its lines")
     }
 }
 
-fn extent(layout: &[cosmic_text::LayoutLine]) -> Extent {
-    Extent {
-        rows: layout.len().max(1),
+fn summarize(lines: &[LineExtent]) -> Extent {
+    lines.iter().fold(Extent::default(), |total, line| {
+        total.join(Extent {
+            rows: line.rows as usize,
+            width: line.width,
+        })
+    })
+}
+
+fn extent(layout: &[cosmic_text::LayoutLine]) -> LineExtent {
+    LineExtent {
+        rows: u32::try_from(layout.len().max(1)).unwrap_or(u32::MAX),
         width: layout.iter().map(|line| line.w).fold(0.0, f32::max),
     }
 }

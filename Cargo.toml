@@ -1,6 +1,6 @@
 [package]
 name = "mono-notepad"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.3.1"
 edition = "2024"
 publish = false
 description = "mono.notepad — native text editor"
@@ -27,6 +27,7 @@ codegen-units = 1
 strip = "symbols"
 
 [patch.crates-io]
+cosmic-text = { path = "vendor/cosmic-text" }
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 iced_widget = { path = "vendor/iced_widget" }

@@ -82,7 +82,7 @@ impl App {
     }
 
     fn reveal_match(&mut self) {
-        if let Some(range) = self.search.results.active().cloned() {
+        if let Some(range) = self.search.results.active() {
             self.document_mut().reveal(range);
         }
     }
@@ -119,14 +119,14 @@ impl App {
             SearchMessage::Apply(all) => {
                 self.sync_search();
                 let tab = &mut self.tabs[self.active];
-                let ranges = if all {
-                    self.search.results.ranges.as_slice()
-                } else if let Some(range) = self.search.results.active() {
-                    std::slice::from_ref(range)
+                let result = if all {
+                    tab.document
+                        .replace(self.search.results.ranges.iter(), &self.search.replacement)
                 } else {
-                    return Task::none();
+                    tab.document
+                        .replace(self.search.results.active(), &self.search.replacement)
                 };
-                match tab.document.replace(ranges, &self.search.replacement) {
+                match result {
                     Ok(true) => self.recompute_matches(),
                     Ok(false) if !all => return self.find_step(false),
                     Ok(false) => {}
@@ -170,30 +170,33 @@ mod tests {
         let first = app.tabs[app.active].id;
         let _ = app.update(Message::Command(Command::Find));
         message(&mut app, SearchMessage::Query("a".into()));
-        assert_eq!(app.search.results.ranges, [0..1, 2..3]);
+        assert_eq!(
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
+            [0..1, 2..3]
+        );
         message(&mut app, SearchMessage::Step(false));
-        let cached = app.search.results.ranges.as_ptr();
+        let cached = app.search.results.ranges.allocation();
         let _ = app.update(Message::Editor(Action::Select(Motion::Right)));
         let _ = app.update(Message::EditorSelectionChanged);
-        assert_eq!(app.search.results.ranges.as_ptr(), cached);
+        assert_eq!(app.search.results.ranges.allocation(), cached);
         assert_eq!(app.search.results.current, Some(1));
         assert!(!app.document().can_undo());
 
         let _ = app.update(Message::Editor(Action::Edit(Edit::Insert('x'))));
         assert_eq!(app.document().text(), "x-a");
         assert_eq!(
-            app.search.results.ranges.as_slice(),
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
             std::slice::from_ref(&(2..3))
         );
         app.add_document(Document::from_bytes("other.txt".into(), "🙂a".as_bytes()).unwrap());
         app.sync_search();
         assert_eq!(
-            app.search.results.ranges.as_slice(),
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
             std::slice::from_ref(&(4..5))
         );
         let _ = app.update(Message::ActivateTab(first));
         assert_eq!(
-            app.search.results.ranges.as_slice(),
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
             std::slice::from_ref(&(2..3))
         );
     }
@@ -210,11 +213,14 @@ mod tests {
         message(&mut app, SearchMessage::Apply(false));
         assert_eq!(app.document().text(), "🙂 cat КІТ");
         assert_eq!(
-            app.search.results.ranges.as_slice(),
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
             std::slice::from_ref(&(9..15))
         );
         let _ = app.update(Message::Command(Command::Undo));
-        assert_eq!(app.search.results.ranges, [5..11, 12..18]);
+        assert_eq!(
+            app.search.results.ranges.iter().collect::<Vec<_>>(),
+            [5..11, 12..18]
+        );
         assert!(!app.document().is_dirty());
     }
 }

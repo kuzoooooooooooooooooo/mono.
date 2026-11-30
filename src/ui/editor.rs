@@ -87,7 +87,7 @@ pub fn area(app: &App) -> Element<'_, Message> {
                     continue;
                 };
                 let to = visible.iter().map(|glyph| glyph.end).max().unwrap_or(from);
-                let first = ranges.partition_point(|range| range.end <= start + from);
+                let first = ranges.before(start + from);
                 for (index, range) in ranges
                     .iter()
                     .enumerate()

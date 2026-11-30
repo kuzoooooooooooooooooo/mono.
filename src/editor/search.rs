@@ -9,11 +9,99 @@ pub struct Options {
     pub whole_word: bool,
 }
 
+#[derive(Debug)]
+pub enum Matches {
+    Compact(Vec<(u32, u32)>),
+    Wide(Vec<Range<usize>>),
+}
+
+impl Default for Matches {
+    fn default() -> Self {
+        Self::Compact(Vec::new())
+    }
+}
+
+impl Matches {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Compact(ranges) => ranges.len(),
+            Self::Wide(ranges) => ranges.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn reset(&mut self, text_len: usize) {
+        match (self, u32::try_from(text_len).is_ok()) {
+            (Self::Compact(ranges), true) => ranges.clear(),
+            (Self::Wide(ranges), false) => ranges.clear(),
+            (ranges, true) => *ranges = Self::default(),
+            (ranges, false) => *ranges = Self::Wide(Vec::new()),
+        }
+    }
+
+    fn push(&mut self, range: Range<usize>) {
+        match self {
+            Self::Compact(ranges) => ranges.push((range.start as u32, range.end as u32)),
+            Self::Wide(ranges) => ranges.push(range),
+        }
+    }
+
+    pub fn get(&self, index: usize) -> Option<Range<usize>> {
+        match self {
+            Self::Compact(ranges) => ranges
+                .get(index)
+                .map(|&(start, end)| start as usize..end as usize),
+            Self::Wide(ranges) => ranges.get(index).cloned(),
+        }
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Range<usize>> + '_ {
+        (0..self.len()).map(|index| self.get(index).expect("match index"))
+    }
+
+    pub fn before(&self, offset: usize) -> usize {
+        match self {
+            Self::Compact(ranges) => ranges.partition_point(|&(_, end)| end as usize <= offset),
+            Self::Wide(ranges) => ranges.partition_point(|range| range.end <= offset),
+        }
+    }
+
+    fn trim_excess(&mut self) {
+        fn trim<T>(values: &mut Vec<T>) {
+            if values.capacity() > values.len().max(1024) * 4 {
+                values.shrink_to_fit();
+            }
+        }
+        match self {
+            Self::Compact(ranges) => trim(ranges),
+            Self::Wide(ranges) => trim(ranges),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocation(&self) -> (*const (), usize) {
+        match self {
+            Self::Compact(ranges) => (
+                ranges.as_ptr().cast(),
+                ranges.capacity() * size_of::<(u32, u32)>(),
+            ),
+            Self::Wide(ranges) => (
+                ranges.as_ptr().cast(),
+                ranges.capacity() * size_of::<Range<usize>>(),
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Results {
-    pub ranges: Vec<Range<usize>>,
+    pub ranges: Matches,
     pub current: Option<usize>,
     folded: Option<Folded>,
+    ascii: Option<bool>,
 }
 
 impl Results {
@@ -22,14 +110,22 @@ impl Results {
     }
 
     pub fn update(&mut self, text: &str, query: &str, options: Options, caret: usize) {
-        self.ranges.clear();
+        self.ranges.reset(text.len());
         self.current = None;
         if query.is_empty() {
+            self.clear();
             return;
         }
 
         if options.case_sensitive {
+            self.folded = None;
             collect(text, text, query, options, Some, &mut self.ranges);
+        } else if *self.ascii.get_or_insert_with(|| text.is_ascii())
+            && query.is_ascii()
+            && query.len() <= 64
+        {
+            self.folded = None;
+            collect_ascii(text, query, options.whole_word, &mut self.ranges);
         } else {
             let query = caseless::default_case_fold_str(query);
             let folded = self.folded.get_or_insert_with(|| Folded::new(text));
@@ -42,8 +138,9 @@ impl Results {
                 &mut self.ranges,
             );
         }
+        self.ranges.trim_excess();
         if !self.ranges.is_empty() {
-            let first = self.ranges.partition_point(|range| range.end <= caret);
+            let first = self.ranges.before(caret);
             self.current = Some(first % self.ranges.len());
         }
     }
@@ -55,7 +152,7 @@ impl Results {
         }
     }
 
-    pub fn active(&self) -> Option<&Range<usize>> {
+    pub fn active(&self) -> Option<Range<usize>> {
         self.current.and_then(|index| self.ranges.get(index))
     }
 }
@@ -66,7 +163,7 @@ fn collect(
     needle: &str,
     options: Options,
     offset: impl Fn(usize) -> Option<usize>,
-    matches: &mut Vec<Range<usize>>,
+    matches: &mut Matches,
 ) {
     let finder = Finder::new(needle);
     let mut from = 0;
@@ -86,6 +183,31 @@ fn collect(
                     .next()
                     .expect("nonempty match")
                     .len_utf8();
+        }
+    }
+}
+
+// Bounded literal comparisons avoid an extra full-size ASCII document
+// allocation. Long needles use the regular linear-time folded search.
+fn collect_ascii(text: &str, needle: &str, whole_word: bool, matches: &mut Matches) {
+    let bytes = text.as_bytes();
+    let needle = needle.as_bytes();
+    let first = needle[0];
+    let mut next = 0;
+    for start in memchr::memchr2_iter(
+        first.to_ascii_lowercase(),
+        first.to_ascii_uppercase(),
+        bytes,
+    ) {
+        let end = start + needle.len();
+        if start >= next
+            && bytes
+                .get(start..end)
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(needle))
+            && (!whole_word || word_boundaries(text, start..end))
+        {
+            matches.push(start..end);
+            next = end;
         }
     }
 }
@@ -173,11 +295,7 @@ mod tests {
     fn slices<'a>(source: &'a str, query: &str, options: Options) -> Vec<&'a str> {
         let mut results = Results::default();
         results.update(source, query, options, 0);
-        results
-            .ranges
-            .into_iter()
-            .map(|range| &source[range])
-            .collect()
+        results.ranges.iter().map(|range| &source[range]).collect()
     }
 
     #[test]
@@ -228,14 +346,36 @@ mod tests {
     }
 
     #[test]
+    fn ascii_search_uses_compact_ranges_and_releases_broad_results() {
+        let text = "Sample sample Sampled\n".repeat(5000);
+        let mut results = Results::default();
+        results.update(
+            &text,
+            "sample",
+            Options {
+                case_sensitive: false,
+                whole_word: true,
+            },
+            0,
+        );
+        assert_eq!(results.ranges.len(), 10_000);
+        assert!(results.folded.is_none());
+        assert!(matches!(results.ranges, Matches::Compact(_)));
+        results.update(&text, "missing", Options::default(), 0);
+        assert_eq!(results.ranges.allocation().1, 0);
+        results.update("Straße", "", Options::default(), 0);
+        assert!(results.folded.is_none() && results.ranges.is_empty());
+    }
+
+    #[test]
     fn matches_are_nonoverlapping_and_navigation_wraps_both_ways() {
         let mut results = Results::default();
         results.update("aaaaa", "aa", Options::default(), 0);
-        assert_eq!(results.ranges, [0..2, 2..4]);
+        assert_eq!(results.ranges.iter().collect::<Vec<_>>(), [0..2, 2..4]);
         results.step(true);
-        assert_eq!(results.active(), Some(&(2..4)));
+        assert_eq!(results.active(), Some(2..4));
         results.step(false);
-        assert_eq!(results.active(), Some(&(0..2)));
+        assert_eq!(results.active(), Some(0..2));
         for query in ["", "no match"] {
             results.update("aaaaa", query, Options::default(), 0);
             results.step(false);

@@ -1,22 +1,119 @@
 #[cfg(not(feature = "std"))]
-use alloc::{string::String, vec::Vec};
-use core::mem;
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use core::{mem, ops::Range};
+#[cfg(feature = "std")]
+use std::sync::Arc;
 
 use crate::{
     Align, Attrs, AttrsList, Cached, FontSystem, LayoutLine, LineEnding, ShapeLine, Shaping, Wrap,
 };
 
+#[derive(Clone)]
+enum LineText {
+    Owned(String),
+    Shared {
+        source: Arc<String>,
+        start: usize,
+        end: usize,
+    },
+}
+
+impl core::fmt::Debug for LineText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+impl LineText {
+    fn shared(source: Arc<String>, range: Range<usize>) -> Self {
+        // Validate bounds here so later reads can use the range directly.
+        assert!(source.get(range.clone()).is_some(), "invalid line range");
+        if range.is_empty() {
+            Self::Owned(String::new())
+        } else {
+            Self::Shared {
+                source,
+                start: range.start,
+                end: range.end,
+            }
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(text) => text.as_str(),
+            Self::Shared { source, start, end } => &source[*start..*end],
+        }
+    }
+
+    fn into_string(self) -> String {
+        match self {
+            Self::Owned(text) => text,
+            Self::Shared { source, start, end } => String::from(&source[start..end]),
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Self::Owned(own) = self {
+            own.push_str(text);
+        } else {
+            let mut own = String::with_capacity(self.as_str().len() + text.len());
+            own.push_str(self.as_str());
+            own.push_str(text);
+            *self = Self::Owned(own);
+        }
+    }
+
+    fn split_off(&mut self, index: usize) -> Self {
+        match self {
+            Self::Owned(text) => Self::Owned(text.split_off(index)),
+            Self::Shared { source, start, end } => {
+                let split = *start + index;
+                assert!(
+                    split <= *end && source.is_char_boundary(split),
+                    "invalid split"
+                );
+                let tail = Self::shared(source.clone(), split..*end);
+                if index == 0 {
+                    *self = Self::Owned(String::new());
+                } else {
+                    *end = split;
+                }
+                tail
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LineCache {
+    shape: Cached<ShapeLine>,
+    layout: Cached<Vec<LayoutLine>>,
+    metadata: Option<usize>,
+}
+
+impl Default for LineCache {
+    fn default() -> Self {
+        Self {
+            shape: Cached::Empty,
+            layout: Cached::Empty,
+            metadata: None,
+        }
+    }
+}
+
 /// A line (or paragraph) of text that is shaped and laid out
 #[derive(Clone, Debug)]
 pub struct BufferLine {
-    text: String,
+    text: LineText,
     ending: LineEnding,
-    attrs_list: AttrsList,
+    attrs_list: Arc<AttrsList>,
     align: Option<Align>,
-    shape_opt: Cached<ShapeLine>,
-    layout_opt: Cached<Vec<LayoutLine>>,
+    cache: Option<Box<LineCache>>,
     shaping: Shaping,
-    metadata: Option<usize>,
 }
 
 impl BufferLine {
@@ -29,16 +126,44 @@ impl BufferLine {
         attrs_list: AttrsList,
         shaping: Shaping,
     ) -> Self {
+        Self::with_storage(
+            LineText::Owned(text.into()),
+            ending,
+            Arc::new(attrs_list),
+            shaping,
+        )
+    }
+
+    /// Create a line backed by an immutable document slice and shared attributes.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn from_shared(
+        source: Arc<String>,
+        range: Range<usize>,
+        ending: LineEnding,
+        attrs: Arc<AttrsList>,
+        shaping: Shaping,
+    ) -> Self {
+        Self::with_storage(LineText::shared(source, range), ending, attrs, shaping)
+    }
+
+    fn with_storage(
+        text: LineText,
+        ending: LineEnding,
+        attrs_list: Arc<AttrsList>,
+        shaping: Shaping,
+    ) -> Self {
         Self {
-            text: text.into(),
+            text,
             ending,
             attrs_list,
             align: None,
-            shape_opt: Cached::Empty,
-            layout_opt: Cached::Empty,
+            cache: None,
             shaping,
-            metadata: None,
         }
+    }
+
+    fn cache_mut(&mut self) -> &mut LineCache {
+        self.cache.get_or_insert_with(Box::default)
     }
 
     /// Resets the current line with new internal values.
@@ -51,19 +176,17 @@ impl BufferLine {
         attrs_list: AttrsList,
         shaping: Shaping,
     ) {
-        self.text = text.into();
+        self.text = LineText::Owned(text.into());
         self.ending = ending;
-        self.attrs_list = attrs_list;
+        self.attrs_list = Arc::new(attrs_list);
         self.align = None;
-        self.shape_opt.set_unused();
-        self.layout_opt.set_unused();
         self.shaping = shaping;
-        self.metadata = None;
+        self.reset();
     }
 
     /// Get current text
     pub fn text(&self) -> &str {
-        &self.text
+        self.text.as_str()
     }
 
     /// Set text and attributes list
@@ -77,11 +200,15 @@ impl BufferLine {
         attrs_list: AttrsList,
     ) -> bool {
         let text = text.as_ref();
-        if text != self.text || ending != self.ending || attrs_list != self.attrs_list {
-            self.text.clear();
-            self.text.push_str(text);
+        if text != self.text() || ending != self.ending || attrs_list != *self.attrs_list {
+            if let LineText::Owned(own) = &mut self.text {
+                own.clear();
+                own.push_str(text);
+            } else {
+                self.text = LineText::Owned(String::from(text));
+            }
             self.ending = ending;
-            self.attrs_list = attrs_list;
+            self.attrs_list = Arc::new(attrs_list);
             self.reset();
             true
         } else {
@@ -91,7 +218,7 @@ impl BufferLine {
 
     /// Consume this line, returning only its text contents as a String.
     pub fn into_text(self) -> String {
-        self.text
+        self.text.into_string()
     }
 
     /// Get line ending
@@ -114,7 +241,7 @@ impl BufferLine {
     }
 
     /// Get attributes list
-    pub const fn attrs_list(&self) -> &AttrsList {
+    pub fn attrs_list(&self) -> &AttrsList {
         &self.attrs_list
     }
 
@@ -123,13 +250,20 @@ impl BufferLine {
     /// Will reset shape and layout if it differs from current attributes list.
     /// Returns true if the line was reset
     pub fn set_attrs_list(&mut self, attrs_list: AttrsList) -> bool {
-        if attrs_list != self.attrs_list {
-            self.attrs_list = attrs_list;
-            self.reset_shaping();
-            true
-        } else {
-            false
+        if attrs_list == *self.attrs_list {
+            return false;
         }
+        self.set_shared_attrs(Arc::new(attrs_list))
+    }
+
+    /// Use a shared attributes list, retaining existing shaping when equivalent.
+    pub fn set_shared_attrs(&mut self, attrs: Arc<AttrsList>) -> bool {
+        let changed = *attrs != *self.attrs_list;
+        self.attrs_list = attrs;
+        if changed {
+            self.reset_shaping();
+        }
+        changed
     }
 
     /// Get the Text alignment
@@ -156,7 +290,7 @@ impl BufferLine {
     ///
     /// The wrap setting of the appended line will be lost
     pub fn append(&mut self, other: &Self) {
-        let len = self.text.len();
+        let len = self.text().len();
         self.text.push_str(other.text());
 
         // To preserve line endings, we use the one from the other line
@@ -164,14 +298,14 @@ impl BufferLine {
 
         if other.attrs_list.defaults() != self.attrs_list.defaults() {
             // If default formatting does not match, make a new span for it
-            self.attrs_list
+            Arc::make_mut(&mut self.attrs_list)
                 .add_span(len..len + other.text().len(), &other.attrs_list.defaults());
         }
 
         for (other_range, attrs) in other.attrs_list.spans_iter() {
             // Add previous attrs spans
             let range = other_range.start + len..other_range.end + len;
-            self.attrs_list.add_span(range, &attrs.as_attrs());
+            Arc::make_mut(&mut self.attrs_list).add_span(range, &attrs.as_attrs());
         }
 
         self.reset();
@@ -180,10 +314,14 @@ impl BufferLine {
     /// Split off new line at index
     pub fn split_off(&mut self, index: usize) -> Self {
         let text = self.text.split_off(index);
-        let attrs_list = self.attrs_list.split_off(index);
+        let attrs_list = if self.attrs_list.spans_iter().next().is_none() {
+            self.attrs_list.clone()
+        } else {
+            Arc::new(Arc::make_mut(&mut self.attrs_list).split_off(index))
+        };
         self.reset();
 
-        let mut new = Self::new(text, self.ending, attrs_list, self.shaping);
+        let mut new = Self::with_storage(text, self.ending, attrs_list, self.shaping);
         // To preserve line endings, it moves to the new line
         self.ending = LineEnding::None;
         new.align = self.align;
@@ -192,45 +330,64 @@ impl BufferLine {
 
     /// Reset shaping, layout, and metadata caches
     pub fn reset(&mut self) {
-        self.metadata = None;
+        if let Some(cache) = &mut self.cache {
+            cache.metadata = None;
+        }
         self.reset_shaping();
     }
 
     /// Reset shaping and layout caches
     pub fn reset_shaping(&mut self) {
-        self.shape_opt.set_unused();
-        self.reset_layout();
+        if let Some(cache) = &mut self.cache {
+            cache.shape.set_unused();
+            cache.layout.set_unused();
+        }
     }
 
     /// Reset only layout cache
     pub fn reset_layout(&mut self) {
-        self.layout_opt.set_unused();
+        if let Some(cache) = &mut self.cache {
+            cache.layout.set_unused();
+        }
+    }
+
+    /// Release owned shaping and glyph storage when a line leaves the editor working set.
+    pub(crate) fn release_layout(&mut self) {
+        match &mut self.cache {
+            Some(cache) if cache.metadata.is_some() => {
+                cache.shape = Cached::Empty;
+                cache.layout = Cached::Empty;
+            }
+            _ => self.cache = None,
+        }
     }
 
     /// Shape line, will cache results
     #[allow(clippy::missing_panics_doc)]
     pub fn shape(&mut self, font_system: &mut FontSystem, tab_width: u16) -> &ShapeLine {
-        if self.shape_opt.is_unused() {
+        if self.shape_opt().is_none() {
             let mut line = self
-                .shape_opt
+                .cache_mut()
+                .shape
                 .take_unused()
                 .unwrap_or_else(ShapeLine::empty);
             line.build(
                 font_system,
-                &self.text,
+                self.text(),
                 &self.attrs_list,
                 self.shaping,
                 tab_width,
             );
-            self.shape_opt.set_used(line);
-            self.layout_opt.set_unused();
+            let cache = self.cache_mut();
+            cache.shape.set_used(line);
+            cache.layout.set_unused();
         }
-        self.shape_opt.get().expect("shape not found")
+        self.shape_opt().expect("shape not found")
     }
 
     /// Get line shaping cache
-    pub const fn shape_opt(&self) -> Option<&ShapeLine> {
-        self.shape_opt.get()
+    pub fn shape_opt(&self) -> Option<&ShapeLine> {
+        self.cache.as_ref()?.shape.get()
     }
 
     /// Layout line, will cache results
@@ -244,10 +401,11 @@ impl BufferLine {
         match_mono_width: Option<f32>,
         tab_width: u16,
     ) -> &[LayoutLine] {
-        if self.layout_opt.is_unused() {
+        if self.layout_opt().is_none() {
             let align = self.align;
             let mut layout = self
-                .layout_opt
+                .cache_mut()
+                .layout
                 .take_unused()
                 .unwrap_or_else(|| Vec::with_capacity(1));
             let shape = self.shape(font_system, tab_width);
@@ -260,55 +418,54 @@ impl BufferLine {
                 &mut layout,
                 match_mono_width,
             );
-            self.layout_opt.set_used(layout);
+            self.cache_mut().layout.set_used(layout);
         }
-        self.layout_opt.get().expect("layout not found")
+        self.layout_opt().expect("layout not found")
     }
 
     /// Get line layout cache
-    pub const fn layout_opt(&self) -> Option<&Vec<LayoutLine>> {
-        self.layout_opt.get()
+    pub fn layout_opt(&self) -> Option<&Vec<LayoutLine>> {
+        self.cache.as_ref()?.layout.get()
     }
 
     /// Get line metadata. This will be None if [`BufferLine::set_metadata`] has not been called
     /// after the last reset of shaping and layout caches
-    pub const fn metadata(&self) -> Option<usize> {
-        self.metadata
+    pub fn metadata(&self) -> Option<usize> {
+        self.cache.as_ref()?.metadata
     }
 
     /// Set line metadata. This is stored until the next line reset
     pub fn set_metadata(&mut self, metadata: usize) {
-        self.metadata = Some(metadata);
+        self.cache_mut().metadata = Some(metadata);
     }
 
     /// Makes an empty buffer line.
     ///
     /// The buffer line is in an invalid state after this is called. See [`Self::reset_new`].
     pub(crate) fn empty() -> Self {
-        Self {
-            text: String::default(),
-            ending: LineEnding::None,
-            attrs_list: AttrsList::new(&Attrs::new()),
-            align: None,
-            shape_opt: Cached::Empty,
-            layout_opt: Cached::Empty,
-            shaping: Shaping::Advanced,
-            metadata: None,
-        }
+        Self::new(
+            String::new(),
+            LineEnding::None,
+            AttrsList::new(&Attrs::new()),
+            Shaping::Advanced,
+        )
     }
 
     /// Reclaim attributes list memory that isn't needed any longer.
     ///
     /// The buffer line is in an invalid state after this is called. See [`Self::reset_new`].
     pub(crate) fn reclaim_attrs(&mut self) -> AttrsList {
-        mem::replace(&mut self.attrs_list, AttrsList::new(&Attrs::new()))
+        Arc::unwrap_or_clone(mem::replace(
+            &mut self.attrs_list,
+            Arc::new(AttrsList::new(&Attrs::new())),
+        ))
     }
 
     /// Reclaim text memory that isn't needed any longer.
     ///
     /// The buffer line is in an invalid state after this is called. See [`Self::reset_new`].
     pub(crate) fn reclaim_text(&mut self) -> String {
-        let mut text = mem::take(&mut self.text);
+        let mut text = mem::replace(&mut self.text, LineText::Owned(String::new())).into_string();
         text.clear();
         text
     }

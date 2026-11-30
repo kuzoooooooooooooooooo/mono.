@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.3.1
+
+- Shared clean UTF-8 text between the saved version, document, and native editor. Compact line records allocate shaping only as needed.
+- Replaced the per-line viewport tree with compact measurements and a block tree, and bounded offscreen shaping retention.
+- Stored ordinary history as reversible text and line-ending changes. Kept shared snapshots for bulk edits and preserved one-step Replace All undo.
+- Compacted search offsets, eliminated the folded document copy for short ASCII queries, and released broad result buffers when they were no longer needed.
+- Added the exact benchmark fixture generator, Windows process memory sampler, and memory measurements.
+
 ## 0.1.0-alpha.3
 
 - Enlarged compact Figtree interface text by one logical pixel and removed the product tagline from About.

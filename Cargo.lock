@@ -342,8 +342,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "173852283a9a57a3cbe365d86e74dc428a09c50421477d5ad6fe9d9509e37737"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -1038,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "mono-notepad"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.3.1"
 dependencies = [
  "caseless",
  "find-msvc-tools",

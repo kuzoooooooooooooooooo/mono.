@@ -288,80 +288,43 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
     }
 
     fn delete_range(&mut self, start: Cursor, end: Cursor) {
-        let change_item = self.with_buffer_mut(|buffer| {
-            // Collect removed data for change tracking
-            let mut change_lines = Vec::new();
-
-            // Delete the selection from the last line
-            let end_line_opt = if end.line > start.line {
-                // Get part of line after selection
-                let after = buffer.lines[end.line].split_off(end.index);
-
-                // Remove end line
-                let removed = buffer.lines.remove(end.line);
-                change_lines.insert(0, removed);
-
-                Some(after)
-            } else {
-                None
-            };
-
-            // Delete interior lines (in reverse for safety)
-            for line_i in (start.line + 1..end.line).rev() {
-                let removed = buffer.lines.remove(line_i);
-                change_lines.insert(0, removed);
+        let track_change = self.change.is_some();
+        let removed = self.with_buffer_mut(|buffer| {
+            let multiline = start.line != end.line;
+            if multiline {
+                buffer.clear_editor_layouts_from(start.line);
             }
+            let mut tail = buffer.lines[end.line].split_off(end.index);
+            let beginning = buffer.lines[start.line].split_off(start.index);
 
-            // Delete the selection from the first line
-            {
-                let line = &mut buffer.lines[start.line];
-
-                // Get part after selection if start line is also end line
-                let after_opt = if start.line == end.line {
-                    Some(line.split_off(end.index))
-                } else {
-                    None
-                };
-
-                // Delete selected part of line
-                let removed = line.split_off(start.index);
-                change_lines.insert(0, removed);
-
-                // Re-add part of line after selection
-                if let Some(after) = after_opt {
-                    line.append(&after);
-                }
-
-                // Re-add valid parts of end line
-                if let Some(mut end_line) = end_line_opt {
-                    // Preserve line ending of original line
-                    if end_line.ending() == LineEnding::None {
-                        end_line.set_ending(line.ending());
+            let mut text = track_change.then(|| beginning.text().to_string());
+            if multiline {
+                let mut ending = beginning.ending();
+                for line in buffer.lines.drain(start.line + 1..=end.line) {
+                    if let Some(text) = &mut text {
+                        text.push_str(ending.as_str());
+                        text.push_str(line.text());
+                        ending = line.ending();
                     }
-                    line.append(&end_line);
                 }
             }
 
-            let mut text = String::new();
-            let mut last_ending: Option<LineEnding> = None;
-            for line in change_lines {
-                if let Some(ending) = last_ending {
-                    text.push_str(ending.as_str());
-                }
-                text.push_str(line.text());
-                last_ending = Some(line.ending());
+            let line = &mut buffer.lines[start.line];
+            if multiline && tail.ending() == LineEnding::None {
+                // Keep the first line's ending when the final line had none.
+                tail.set_ending(line.ending());
             }
+            line.append(&tail);
+            text
+        });
 
-            ChangeItem {
+        if let (Some(change), Some(text)) = (&mut self.change, removed) {
+            change.items.push(ChangeItem {
                 start,
                 end,
                 text,
                 insert: false,
-            }
-        });
-
-        if let Some(ref mut change) = self.change {
-            change.items.push(change_item);
+            });
         }
     }
 
@@ -376,7 +339,11 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             return cursor;
         }
 
+        let track_change = self.change.is_some();
         let change_item = self.with_buffer_mut(|buffer| {
+            if data.contains(['\r', '\n']) {
+                buffer.clear_editor_layouts_from(cursor.line);
+            }
             // Save cursor for change tracking
             let start = cursor;
 
@@ -441,6 +408,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     Shaping::Advanced,
                 ));
             }
+            let mut inserted = Vec::with_capacity(lines_iter.len());
             // Add last line
             if let Some((range, ending)) = lines_iter.next_back() {
                 let data_line = &data[range];
@@ -452,7 +420,7 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     Shaping::Advanced,
                 );
                 tmp.append(&after);
-                buffer.lines.insert(insert_line, tmp);
+                inserted.push(tmp);
                 cursor.line += 1;
             } else {
                 line.append(&after);
@@ -467,25 +435,28 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
                     final_attrs.split_off(remaining_split_len),
                     Shaping::Advanced,
                 );
-                buffer.lines.insert(insert_line, tmp);
+                inserted.push(tmp);
                 cursor.line += 1;
             }
+
+            inserted.reverse();
+            drop(buffer.lines.splice(insert_line..insert_line, inserted));
 
             assert_eq!(remaining_split_len, 0);
 
             // Append the text after insertion
             cursor.index = buffer.lines[cursor.line].text().len() - after_len;
 
-            ChangeItem {
+            track_change.then(|| ChangeItem {
                 start,
                 end: cursor,
                 text: data.to_string(),
                 insert: true,
-            }
+            })
         });
 
-        if let Some(ref mut change) = self.change {
-            change.items.push(change_item);
+        if let (Some(change), Some(item)) = (&mut self.change, change_item) {
+            change.items.push(item);
         }
 
         cursor

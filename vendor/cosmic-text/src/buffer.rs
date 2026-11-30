@@ -3,7 +3,11 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
+#[cfg(not(feature = "std"))]
+use alloc::collections::BTreeSet;
 use core::{cmp, fmt};
+#[cfg(feature = "std")]
+use std::collections::BTreeSet;
 
 #[cfg(not(feature = "std"))]
 use core_maths::CoreFloat;
@@ -219,6 +223,7 @@ pub struct Buffer {
     wrap: Wrap,
     monospace_width: Option<f32>,
     tab_width: u16,
+    editor_layouts: Option<BTreeSet<usize>>,
 }
 
 impl Clone for Buffer {
@@ -233,6 +238,7 @@ impl Clone for Buffer {
             wrap: self.wrap,
             monospace_width: self.monospace_width,
             tab_width: self.tab_width,
+            editor_layouts: self.editor_layouts.clone(),
         }
     }
 }
@@ -261,6 +267,7 @@ impl Buffer {
             wrap: Wrap::WordOrGlyph,
             monospace_width: None,
             tab_width: 8,
+            editor_layouts: None,
         }
     }
 
@@ -407,6 +414,50 @@ impl Buffer {
         }
     }
 
+    /// Track layouts so an interactive editor can release offscreen lines.
+    pub fn track_editor_layouts(&mut self) {
+        self.editor_layouts = Some(BTreeSet::new());
+    }
+
+    /// Keep visible layouts and a small logical-line margin for nearby scrolling.
+    pub fn trim_editor_layouts(&mut self) {
+        let Some(tracked) = &self.editor_layouts else {
+            return;
+        };
+        if tracked.len() <= 192 {
+            return;
+        }
+        let first = self.scroll.line.saturating_sub(96);
+        let last = self
+            .layout_runs()
+            .last()
+            .map_or(self.scroll.line, |run| run.line_i)
+            .saturating_add(96);
+        let lines = &mut self.lines;
+        if let Some(tracked) = &mut self.editor_layouts {
+            tracked.retain(|line| {
+                if (first..=last).contains(line) {
+                    return true;
+                }
+                if let Some(line) = lines.get_mut(*line) {
+                    line.release_layout();
+                }
+                false
+            });
+        }
+    }
+
+    // Clear tracked indices before an edit moves the affected line slots.
+    pub(crate) fn clear_editor_layouts_from(&mut self, first: usize) {
+        if let Some(tracked) = &mut self.editor_layouts {
+            for index in tracked.split_off(&first) {
+                if let Some(line) = self.lines.get_mut(index) {
+                    line.release_layout();
+                }
+            }
+        }
+    }
+
     /// Shape lines until scroll
     #[allow(clippy::missing_panics_doc)]
     pub fn shape_until_scroll(&mut self, font_system: &mut FontSystem, prune: bool) {
@@ -441,7 +492,8 @@ impl Buffer {
             let scroll_end = scroll_start + self.height_opt.unwrap_or(f32::INFINITY);
 
             let mut total_height = 0.0;
-            for line_i in 0..self.lines.len() {
+            let first = if prune { 0 } else { self.scroll.line };
+            for line_i in first..self.lines.len() {
                 if line_i < self.scroll.line {
                     if prune {
                         self.lines[line_i].reset_shaping();
@@ -526,6 +578,9 @@ impl Buffer {
         line_i: usize,
     ) -> Option<&ShapeLine> {
         let line = self.lines.get_mut(line_i)?;
+        if let Some(tracked) = &mut self.editor_layouts {
+            tracked.insert(line_i);
+        }
         Some(line.shape(font_system, self.tab_width))
     }
 
@@ -536,6 +591,9 @@ impl Buffer {
         line_i: usize,
     ) -> Option<&[LayoutLine]> {
         let line = self.lines.get_mut(line_i)?;
+        if let Some(tracked) = &mut self.editor_layouts {
+            tracked.insert(line_i);
+        }
         Some(line.layout(
             font_system,
             self.metrics.font_size,
@@ -681,6 +739,7 @@ impl Buffer {
         shaping: Shaping,
         alignment: Option<Align>,
     ) {
+        self.clear_editor_layouts_from(0);
         self.lines.clear();
         for (range, ending) in LineIter::new(text) {
             self.lines.push(BufferLine::new(

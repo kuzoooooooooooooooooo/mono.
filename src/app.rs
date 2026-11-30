@@ -633,7 +633,7 @@ impl App {
             return Ok(());
         }
 
-        let document = Document::from_bytes(path.clone(), &platform::read(&path)?)?;
+        let document = Document::from_owned_bytes(path.clone(), platform::read(&path)?)?;
         let active = self.document();
         if active.path().is_none() && !active.is_dirty() && !active.can_undo() && !active.can_redo()
         {
@@ -998,6 +998,23 @@ mod tests {
         assert!(app.notice().is_none());
         assert!(app.document().path().is_none());
         assert_eq!(std::fs::read(path).unwrap(), b"xbefore");
+    }
+
+    #[test]
+    fn editing_a_shared_saved_document_still_rejects_external_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.txt");
+        let saved = "Київ\nsecond\n";
+        std::fs::write(&path, saved).unwrap();
+        let (mut app, _) = App::boot();
+        app.open(&path).unwrap();
+        insert(&mut app, 'x');
+        assert_eq!(app.document().saved_bytes(), saved.as_bytes());
+        std::fs::write(&path, "external change").unwrap();
+        let _ = app.update(Message::Command(Command::Save));
+        assert!(matches!(app.notice(), Some(Notice::Error(_))));
+        assert!(app.document().is_dirty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "external change");
     }
 
     #[cfg(unix)]
