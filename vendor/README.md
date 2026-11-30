@@ -10,6 +10,11 @@ The local Iced changes expose the native editor viewport, support selection
 edge scrolling, batch visible find highlights, and reduce redundant glyph
 drawing. The viewport index stores compact line measurements and summaries
 for 64-line blocks. It retains measurements when the editor drops glyphs.
+The editor exposes the native first visible line and its pixel offsets.
+Recovery defers applying those offsets until font metrics and viewport
+dimensions are known, then clamps them and preserves the independent caret.
+Smooth scrolling feeds the ordinary viewport setter from Iced frame events
+in the app. The vendored frame and glyph cache policies remain in use.
 
 The Cosmic Text patch shares immutable text slices and default attributes,
 allocates line caches on demand, and tracks cached line slots in interactive

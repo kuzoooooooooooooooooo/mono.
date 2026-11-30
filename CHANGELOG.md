@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.4
+
+- Removed Close all tabs from the tab context menu. Close tab, Close other tabs, directional closes, and their confirmations remain available.
+- Smooth discrete wheel input and scrollbar track clicks over 120 ms when Animations is on. Continuous wheel input, thumb dragging, caret movement, search navigation, and selection remain immediate.
+- Added an optional Restore previous session setting, off by default. It reopens tabs in order and restores unsaved drafts, editor views, wrap, and zoom from local storage.
+- Added atomic recovery commits with a single storage owner, partial recovery for damaged sessions, and recovery conflict handling for changed or missing originals.
+
 ## 0.1.0-alpha.3.1
 
 - Shared clean UTF-8 text between the saved version, document, and native editor. Compact line records allocate shaping only as needed.

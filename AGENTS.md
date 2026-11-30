@@ -11,6 +11,7 @@
 - Before submitting changes, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`. Use Windows CI and the Windows smoke checklist for changes to the GUI or distribution.
 - Commit `Cargo.lock` with dependency changes. Review compatibility, features, and license terms. Refresh the Windows third-party notices when the shipped dependency graph changes.
 - Keep editor selection independent of document revision, history, and search matching. Keep scroll positions in the native editor buffer and limit decorations to visible layout. Review local Iced changes against their upstream versions when upgrading.
+- Keep session recovery opt-in and local. Save only dirty text and its required save baseline. Serialize writes under the process lock, and retain unresolved data for manual recovery. Keep explicit tab close and original-file saves subject to the existing confirmations.
 - Keep performance claims tied to measured builds and test environments. Product licensing, release publication, and merging require the project owner's approval.
 
 ## mono. identity

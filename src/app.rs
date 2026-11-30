@@ -1,5 +1,7 @@
 mod menu;
 mod motion;
+mod recovery;
+mod scroll;
 mod search;
 
 pub use menu::*;
@@ -13,11 +15,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use motion::Motion;
+use recovery::{Recovery, RecoveryEvent};
 
 use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::operation::focus;
 use iced::widget::text_editor::{Action, Edit};
-use iced::{Event, Size, Subscription, Task, clipboard, event, window};
+use iced::{Event, Size, Subscription, Task, Vector, clipboard, event, window};
 
 use crate::{
     editor::Document,
@@ -81,6 +84,8 @@ pub enum Message {
     Editor(Action),
     EditorSelectionChanged,
     EditorScroll(f32, f32),
+    EditorScrollBy(Vector, bool),
+    InterruptScroll,
     Search(SearchMessage),
     Pasted(u64, Option<String>),
     Picked(Option<PathBuf>),
@@ -91,6 +96,7 @@ pub enum Message {
     DropdownSelect(SettingsField, PreferenceChange),
     SystemAppearance(bool),
     AnimationFrame(Instant),
+    Recovery(RecoveryEvent),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +124,8 @@ enum Prompt {
     About,
     GoToLine,
     Settings(Option<SettingsField>),
+    RecoveryNotice(String),
+    RecoveryCloseFailed(window::Id, String),
     Error {
         message: String,
         resume: Option<Close>,
@@ -135,6 +143,9 @@ pub enum Notice<'a> {
     GoToLine,
     Settings(Option<SettingsField>),
     Error(&'a str),
+    RecoveryProgress(&'static str),
+    RecoveryDetails(&'a str),
+    RecoveryCloseFailed(&'a str),
 }
 
 pub struct Tab {
@@ -157,6 +168,9 @@ pub struct App {
     pub preferences_error: Option<String>,
     pub motion: Motion,
     pub search: Search,
+    scroll: Option<scroll::Transition>,
+    recovery: Recovery,
+    recovery_path: Option<PathBuf>,
     preferences_path: Option<PathBuf>,
     next_id: u64,
     prompt: Option<Prompt>,
@@ -167,9 +181,16 @@ impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let path = platform::preferences_path();
         let preferences = path.as_deref().map(Preferences::load).unwrap_or_default();
+        let recovery_path = path.as_deref().and_then(platform::recovery_path);
         let mut app = Self::with_preferences(preferences, path);
+        app.recovery_path = recovery_path;
         app.system_light = platform::system_is_light();
-        (app, focus(EDITOR_ID))
+        let task = if preferences.restore_session {
+            app.open_recovery(true)
+        } else {
+            focus(EDITOR_ID)
+        };
+        (app, task)
     }
 
     fn with_preferences(preferences: Preferences, preferences_path: Option<PathBuf>) -> Self {
@@ -188,6 +209,9 @@ impl App {
             preferences_error: None,
             motion: Motion::default(),
             search: Search::default(),
+            scroll: None,
+            recovery: Recovery::default(),
+            recovery_path: None,
             preferences_path,
             next_id: 0,
             prompt: None,
@@ -206,17 +230,22 @@ impl App {
     }
 
     pub fn notice(&self) -> Option<Notice<'_>> {
+        if let Some(progress) = self.recovery.progress() {
+            return Some(Notice::RecoveryProgress(progress));
+        }
         match self.prompt.as_ref()? {
             Prompt::Unsaved(_) => Some(Notice::Unsaved),
             Prompt::About => Some(Notice::About),
             Prompt::GoToLine => Some(Notice::GoToLine),
             Prompt::Settings(field) => Some(Notice::Settings(*field)),
             Prompt::Error { message, .. } => Some(Notice::Error(message)),
+            Prompt::RecoveryNotice(message) => Some(Notice::RecoveryDetails(message)),
+            Prompt::RecoveryCloseFailed(_, message) => Some(Notice::RecoveryCloseFailed(message)),
         }
     }
 
     pub fn is_blocked(&self) -> bool {
-        self.prompt.is_some() || self.picker.is_some()
+        self.prompt.is_some() || self.picker.is_some() || self.recovery.progress().is_some()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -241,7 +270,7 @@ impl App {
             }
             _ => None,
         });
-        let motion = if self.motion.is_active() {
+        let motion = if self.motion.is_active() || self.scroll.is_some() {
             window::frames().map(Message::AnimationFrame)
         } else {
             Subscription::none()
@@ -254,14 +283,69 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if matches!(message, Message::EditorSelectionChanged) {
-            return Task::none();
+        let before = self.recovery_signature();
+        let selection_changed = matches!(message, Message::EditorSelectionChanged);
+        let task = self.reduce(message);
+        let after = self.recovery_signature();
+        if after.is_some() && (before != after || selection_changed) {
+            self.recovery.mark(Instant::now());
         }
-        if let Message::EditorScroll(x, y) = message {
-            if !self.is_blocked() && self.popup.is_none() {
-                self.document_mut().scroll_to(x, y);
+        Task::batch([task, self.pump_recovery()])
+    }
+
+    fn reduce(&mut self, message: Message) -> Task<Message> {
+        if let Message::Recovery(event) = message {
+            return self.recovery_event(event);
+        }
+        match message {
+            Message::EditorSelectionChanged | Message::InterruptScroll => {
+                self.scroll = None;
+                return Task::none();
             }
-            return Task::none();
+            Message::EditorScroll(x, y) => {
+                self.scroll = None;
+                if !self.is_blocked() && self.popup.is_none() {
+                    self.document_mut().scroll_to(x, y);
+                }
+                return Task::none();
+            }
+            Message::EditorScrollBy(delta, animate) => {
+                if !self.is_blocked() && self.popup.is_none() {
+                    let view = self.document().viewport();
+                    if animate && self.preferences.animations {
+                        self.scroll = scroll::Transition::retarget(
+                            self.scroll.take(),
+                            self.tabs[self.active].id,
+                            view,
+                            delta,
+                            Instant::now(),
+                        );
+                    } else {
+                        self.scroll = None;
+                        let target = scroll::clamp(view, view.offset + delta);
+                        self.document_mut().scroll_to(target.x, target.y);
+                    }
+                }
+                return Task::none();
+            }
+            Message::Editor(_)
+            | Message::Search(_)
+            | Message::Command(_)
+            | Message::ActivateTab(_)
+            | Message::CloseTab(_)
+            | Message::TabMenu(..)
+            | Message::ToggleMenu
+            | Message::MenuKey(_)
+            | Message::MenuChoose(_)
+            | Message::WindowChanged(..)
+            | Message::WindowControl(_)
+            | Message::CloseWindow(_)
+            | Message::Preference(_)
+            | Message::DropdownSelect(..)
+            | Message::DismissPopup => {
+                self.scroll = None;
+            }
+            _ => {}
         }
         let had_dialog = self.prompt.is_some();
         let before_popup = self.popup;
@@ -296,6 +380,15 @@ impl App {
             }
             Message::AnimationFrame(at) => {
                 self.motion.advance(at);
+                if let Some(motion) = self.scroll.take()
+                    && let Some((position, finished)) =
+                        motion.frame(self.tabs[self.active].id, self.document().viewport(), at)
+                {
+                    self.document_mut().scroll_to(position.x, position.y);
+                    if !finished {
+                        self.scroll = Some(motion);
+                    }
+                }
                 return Task::none();
             }
             Message::WindowChanged(id, size) => {
@@ -314,6 +407,9 @@ impl App {
                 return Task::none();
             }
             _ => {}
+        }
+        if self.recovery.progress().is_some() {
+            return Task::none();
         }
         if self.picker.is_some() {
             return match message {
@@ -340,8 +436,7 @@ impl App {
                         self.motion.dropdown(field, false, Instant::now());
                     }
                     self.prompt = Some(Prompt::Settings(None));
-                    self.update_preferences(change);
-                    Task::none()
+                    self.update_preferences(change)
                 }
                 Message::MenuKey(key) => match self.prompt {
                     Some(Prompt::Settings(field)) => self.navigate_settings(field, key),
@@ -349,7 +444,7 @@ impl App {
                 },
                 Message::CloseWindow(id) if matches!(self.prompt, Some(Prompt::Settings(_))) => {
                     self.prompt = None;
-                    self.begin_close(CloseTarget::Window(id))
+                    self.request_window_close(id)
                 }
                 Message::Search(message @ (SearchMessage::Line(_) | SearchMessage::Go))
                     if matches!(self.prompt, Some(Prompt::GoToLine)) =>
@@ -413,7 +508,7 @@ impl App {
             }
             Message::CloseWindow(id) => {
                 self.popup = None;
-                self.begin_close(CloseTarget::Window(id))
+                self.request_window_close(id)
             }
             Message::Picked(_)
             | Message::Confirm(_)
@@ -429,7 +524,10 @@ impl App {
             | Message::TabScrolled(_)
             | Message::Search(_)
             | Message::EditorSelectionChanged
-            | Message::EditorScroll(..) => Task::none(),
+            | Message::EditorScroll(..)
+            | Message::EditorScrollBy(..)
+            | Message::InterruptScroll
+            | Message::Recovery(_) => Task::none(),
         }
     }
 
@@ -462,12 +560,15 @@ impl App {
                             Some(prefs.font_size),
                             backward,
                         )),
+                        SettingsField::RestoreSession => {
+                            PreferenceChange::RestoreSession(!prefs.restore_session)
+                        }
                         SettingsField::Close if matches!(key, MenuKey::Enter) => {
                             return self.confirm(Choice::Cancel);
                         }
                         SettingsField::Close => return Task::none(),
                     };
-                    self.update_preferences(change);
+                    return self.update_preferences(change);
                 }
             }
             _ => {}
@@ -475,9 +576,24 @@ impl App {
         Task::none()
     }
 
-    fn update_preferences(&mut self, change: PreferenceChange) {
+    fn update_preferences(&mut self, change: PreferenceChange) -> Task<Message> {
+        if let PreferenceChange::RestoreSession(enabled) = change {
+            return self.recovery_preference(enabled);
+        }
         self.apply_preference(change);
-        self.preferences_error = self.save_preferences().err().map(|error| error.to_string());
+        let mut values = self.preferences;
+        if let Some(path) = &self.preferences_path
+            && path.is_file()
+        {
+            // A window without the recovery lease may have a stale copy of
+            // this flag. Save its other preferences without changing ownership.
+            values.restore_session = Preferences::load(path).restore_session;
+        }
+        self.preferences_error = self
+            .store_preferences(values)
+            .err()
+            .map(|error| error.to_string());
+        Task::none()
     }
 
     fn apply_preference(&mut self, change: PreferenceChange) {
@@ -486,10 +602,11 @@ impl App {
             PreferenceChange::Animations(value) => self.preferences.animations = value,
             PreferenceChange::Font(value) => self.preferences.editor_font = value,
             PreferenceChange::FontSize(value) => self.preferences.font_size = value,
+            PreferenceChange::RestoreSession(value) => self.preferences.restore_session = value,
         }
     }
 
-    fn save_preferences(&self) -> std::io::Result<()> {
+    fn store_preferences(&self, preferences: Preferences) -> std::io::Result<()> {
         let path = self
             .preferences_path
             .as_deref()
@@ -504,7 +621,7 @@ impl App {
                 "Close the preferences file in the editor to store changes.",
             ));
         }
-        self.preferences.save(path)
+        preferences.save(path)
     }
 
     fn command(&mut self, command: Command) -> Task<Message> {
@@ -650,7 +767,10 @@ impl App {
 
     fn save_current(&mut self, save_as: bool, continue_close: Option<Close>) -> Task<Message> {
         let current = self.document().path().map(Path::to_path_buf);
-        if !save_as && let Some(path) = &current {
+        if !save_as
+            && !self.document().recovered_conflict()
+            && let Some(path) = &current
+        {
             return self.write_document(path, continue_close);
         }
 
@@ -684,6 +804,16 @@ impl App {
     fn write(&mut self, path: &Path) -> std::io::Result<()> {
         let is_current_path = self.document().path() == Some(path);
         let path = platform::save_path(path)?;
+        if self
+            .recovery_path
+            .as_ref()
+            .and_then(|root| root.canonicalize().ok())
+            .is_some_and(|root| path.starts_with(root))
+        {
+            return Err(std::io::Error::other(
+                "Save the document outside the application recovery folder.",
+            ));
+        }
         if is_current_path && self.document().path() != Some(&path) {
             return Err(std::io::Error::other(
                 "The file path changed on disk. Use Save As.",
@@ -702,6 +832,11 @@ impl App {
 
         let document = self.document_mut();
         let expected = if document.path() == Some(&path) {
+            if !document.baseline_valid() {
+                return Err(std::io::Error::other(
+                    "The original save baseline is unavailable. Use Save As to a different path.",
+                ));
+            }
             Some(document.saved_bytes())
         } else if path.try_exists()? {
             // Only the Save As picker can supply a different path, and it asks
@@ -732,7 +867,7 @@ impl App {
             }
             WindowControl::Close => {
                 self.popup = None;
-                self.begin_close(CloseTarget::Window(id))
+                self.request_window_close(id)
             }
         }
     }
@@ -828,21 +963,23 @@ impl App {
         }
 
         match intent.target {
-            CloseTarget::Window(id) => window::close(id),
-            CloseTarget::Tabs(ids) => {
-                let old_index = self.tab_index(intent.original).unwrap_or(self.active);
-                let surviving_index = self.tabs[..old_index]
-                    .iter()
-                    .filter(|tab| !ids.contains(&tab.id))
-                    .count();
-                self.tabs.retain(|tab| !ids.contains(&tab.id));
-                self.active = surviving_index.min(self.tabs.len().saturating_sub(1));
-                if self.tabs.is_empty() {
-                    self.add_document(Document::default());
-                }
-                self.restore_focus()
-            }
+            CloseTarget::Window(id) => self.finish_classic_window(id),
+            CloseTarget::Tabs(ids) => self.finish_tabs(ids, intent.original),
         }
+    }
+
+    fn complete_tabs(&mut self, ids: &[u64], original: u64) -> Task<Message> {
+        let old_index = self.tab_index(original).unwrap_or(self.active);
+        let surviving_index = self.tabs[..old_index]
+            .iter()
+            .filter(|tab| !ids.contains(&tab.id))
+            .count();
+        self.tabs.retain(|tab| !ids.contains(&tab.id));
+        self.active = surviving_index.min(self.tabs.len().saturating_sub(1));
+        if self.tabs.is_empty() {
+            self.add_document(Document::default());
+        }
+        self.restore_focus()
     }
 
     fn confirm(&mut self, choice: Choice) -> Task<Message> {
@@ -857,6 +994,9 @@ impl App {
                     self.restore_focus()
                 }
             },
+            Some(Prompt::RecoveryCloseFailed(id, _)) if matches!(choice, Choice::Discard) => {
+                self.begin_close(CloseTarget::Window(id))
+            }
             Some(Prompt::Error {
                 resume: Some(intent),
                 ..
@@ -1070,6 +1210,24 @@ mod tab_tests {
     }
 
     #[test]
+    fn context_menu_contains_the_six_remaining_commands() {
+        let app = tabs(1);
+        let items = app.tab_items(0);
+        assert_eq!(
+            items.iter().map(|item| item.label).collect::<Vec<_>>(),
+            [
+                "Close tab",
+                "Close other tabs",
+                "Close tabs to the left",
+                "Close tabs to the right",
+                "Copy file path",
+                "Reveal in File Explorer",
+            ]
+        );
+        assert!(items[4].separator_before);
+    }
+
+    #[test]
     fn close_left_and_right_use_the_inactive_clicked_tab() {
         for (action, expected) in [
             (TabAction::Left, vec![1, 2, 3]),
@@ -1098,11 +1256,11 @@ mod tab_tests {
     }
 
     #[test]
-    fn close_all_resolves_every_prompt_before_replacing_tabs_with_one_blank() {
+    fn shared_bulk_close_resolves_every_prompt_before_leaving_one_blank() {
         let mut app = tabs(3);
         edit(&mut app, 0, 'a');
         edit(&mut app, 2, 'c');
-        context(&mut app, 1, TabAction::All);
+        let _ = app.begin_close(CloseTarget::Tabs(vec![0, 1, 2]));
         assert_eq!(app.tabs[app.active].id, 0);
         resolve(&mut app, Choice::Discard);
         assert_eq!(app.tabs[app.active].id, 2);
@@ -1144,7 +1302,7 @@ mod tab_tests {
         app.add_document(Document::default());
         edit(&mut app, 1, 'b');
         let existing = ids(&app);
-        context(&mut app, existing[1], TabAction::All);
+        let _ = app.begin_close(CloseTarget::Tabs(existing.clone()));
         resolve(&mut app, Choice::Save);
         assert_eq!(ids(&app), existing);
         assert_eq!(std::fs::read(&path).unwrap(), b"!before");
@@ -1178,7 +1336,7 @@ mod tab_tests {
             context(&mut app, 0, action);
         }
         let _ = app.update(Message::DismissPopup);
-        context(&mut app, 999, TabAction::All);
+        context(&mut app, 999, TabAction::Others);
         assert_eq!(ids(&app), [0]);
         assert!(app.notice().is_none());
     }

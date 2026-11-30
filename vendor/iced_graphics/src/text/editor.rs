@@ -31,6 +31,7 @@ struct Internal {
     version: text::Version,
     needs_shape: bool,
     pending_reveal: Option<(Position, Position)>,
+    pending_scroll: Option<cosmic_text::Scroll>,
     extents: Extents,
     render_id: Arc<()>,
     render_revision: u64,
@@ -159,6 +160,20 @@ impl Editor {
             ),
             line_height,
         }
+    }
+
+    /// The native logical top line and pixel offsets, including an unmounted tab.
+    pub fn scroll_bookmark(&self) -> cosmic_text::Scroll {
+        self.internal()
+            .pending_scroll
+            .unwrap_or_else(|| self.buffer().scroll())
+    }
+
+    /// Apply a saved native bookmark after the first layout supplies real bounds.
+    pub fn request_scroll_bookmark(&mut self, scroll: cosmic_text::Scroll) {
+        self.with_internal_mut(|internal| {
+            internal.pending_scroll = Some(scroll)
+        });
     }
 
     /// Scroll without moving the caret or changing the selection.
@@ -768,6 +783,7 @@ impl editor::Editor for Editor {
             && !bounds_changed
             && !extents_changed
             && known.pending_reveal.is_none()
+            && known.pending_scroll.is_none()
         {
             return;
         }
@@ -805,7 +821,21 @@ impl editor::Editor for Editor {
                 new_highlighter.change_line(line);
             }
 
-            if internal.needs_shape {
+            if new_bounds.height > 0.0
+                && let Some(mut bookmark) = internal.pending_scroll.take()
+            {
+                bookmark.line =
+                    bookmark.line.min(buffer.lines.len().saturating_sub(1));
+                let rows = buffer
+                    .line_layout(fonts.raw(), bookmark.line)
+                    .map_or(1, |lines| lines.len().max(1));
+                bookmark.vertical = bookmark
+                    .vertical
+                    .min((rows as f32 * new_line_height.0 - 0.01).max(0.0));
+                buffer.set_scroll(bookmark);
+                buffer.shape_until_scroll(fonts.raw(), false);
+                internal.needs_shape = false;
+            } else if internal.needs_shape {
                 let scroll = buffer.scroll();
                 let caret_line = internal.editor.cursor().line;
                 let visible =
@@ -963,6 +993,7 @@ impl Default for Internal {
             version: text::Version::default(),
             needs_shape: false,
             pending_reveal: None,
+            pending_scroll: None,
             extents: Extents::default(),
             render_id: Arc::new(()),
             render_revision: 0,

@@ -7,10 +7,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use iced::widget::text_editor::{Action, Content, Cursor, Edit, Position};
-use iced_graphics::text::editor::Viewport;
+use iced_graphics::text::{cosmic_text::Scroll, editor::Viewport};
 
+use encoding::Buffer;
 pub use encoding::EncodingError;
-use encoding::{Buffer, Ending};
+pub(crate) use encoding::Ending;
 use history::History;
 
 const HISTORY_STEPS: usize = 100;
@@ -20,6 +21,9 @@ pub struct Document {
     content: Content,
     buffer: Buffer,
     saved: Buffer,
+    baseline_epoch: u64,
+    baseline_valid: bool,
+    recovered_conflict: bool,
     path: Option<PathBuf>,
     has_bom: bool,
     preferred_ending: Ending,
@@ -30,6 +34,24 @@ pub struct Document {
     dirty: bool,
     undo: VecDeque<History>,
     redo: VecDeque<History>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RecoveryText {
+    buffer: Buffer,
+    bom: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DraftFormat {
+    pub bom: bool,
+    pub preferred_ending: Ending,
+}
+
+impl RecoveryText {
+    pub(crate) fn write_to(&self, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+        self.buffer.write_encoded(self.bom, writer)
+    }
 }
 
 impl Default for Document {
@@ -53,6 +75,9 @@ impl Document {
         Self {
             content: content_for(&buffer),
             saved: buffer.clone(),
+            baseline_epoch: 0,
+            baseline_valid: true,
+            recovered_conflict: false,
             preferred_ending: buffer.preferred_ending(),
             characters: buffer.text.chars().count(),
             line_starts,
@@ -71,6 +96,27 @@ impl Document {
         &self.content
     }
 
+    #[cfg(test)]
+    pub(crate) fn layout_for_test(
+        &mut self,
+        width: f32,
+        height: f32,
+        size: f32,
+        wrap: iced::advanced::text::Wrapping,
+    ) {
+        use iced::advanced::text::{LineHeight, editor::Editor as _, highlighter::PlainText};
+        self.content.with_editor_mut(|editor| {
+            editor.update(
+                iced::Size::new(width, height),
+                iced::Font::MONOSPACE,
+                iced::Pixels(size),
+                LineHeight::Relative(1.3),
+                wrap,
+                &mut PlainText,
+            );
+        });
+    }
+
     pub fn text(&self) -> &str {
         &self.buffer.text
     }
@@ -87,6 +133,84 @@ impl Document {
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         self.content
             .with_editor_mut(|editor| editor.scroll_to(x, y));
+    }
+
+    pub(crate) fn bookmark(&self) -> Scroll {
+        self.content
+            .with_editor(iced_graphics::text::Editor::scroll_bookmark)
+    }
+
+    pub(crate) fn restore_view(&mut self, cursor: Cursor, scroll: Scroll) {
+        let clamp = |position: Position| {
+            let line = position.line.min(self.line_count() - 1);
+            let start = self.line_start(line);
+            let end = self
+                .line_starts
+                .get(line + 1)
+                .map_or(self.text().len(), |next| next - 1);
+            let mut column = position.column.min(end - start);
+            while !self.text().is_char_boundary(start + column) {
+                column -= 1;
+            }
+            Position { line, column }
+        };
+        self.content.move_to(Cursor {
+            position: clamp(cursor.position),
+            selection: cursor.selection.map(clamp),
+        });
+        self.content
+            .with_editor_mut(|editor| editor.request_scroll_bookmark(scroll));
+    }
+
+    pub(crate) fn recover_draft(
+        path: Option<PathBuf>,
+        bytes: Vec<u8>,
+        baseline: Option<Vec<u8>>,
+        conflict: bool,
+        format: DraftFormat,
+    ) -> Result<Self, EncodingError> {
+        let buffer = Buffer::decode_with_bom(bytes, format.bom)?;
+        let mut document = Self::new(buffer, format.bom, path);
+        document.preferred_ending = format.preferred_ending;
+        let baseline = baseline.and_then(|bytes| Buffer::decode_with_bom(bytes, format.bom).ok());
+        document.baseline_valid = document.path.is_none() || baseline.is_some();
+        document.saved = baseline.unwrap_or_else(|| Buffer::parse(""));
+        document.dirty = true;
+        document.recovered_conflict = conflict || !document.baseline_valid;
+        Ok(document)
+    }
+
+    pub(crate) fn recovery_text(&self) -> RecoveryText {
+        RecoveryText {
+            buffer: self.buffer.clone(),
+            bom: self.has_bom,
+        }
+    }
+
+    pub(crate) fn draft_format(&self) -> DraftFormat {
+        DraftFormat {
+            bom: self.has_bom,
+            preferred_ending: self.preferred_ending,
+        }
+    }
+
+    pub(crate) fn recovery_baseline(&self) -> Option<RecoveryText> {
+        (self.path.is_some() && self.baseline_valid).then(|| RecoveryText {
+            buffer: self.saved.clone(),
+            bom: self.has_bom,
+        })
+    }
+
+    pub(crate) fn baseline_epoch(&self) -> u64 {
+        self.baseline_epoch
+    }
+
+    pub(crate) fn baseline_valid(&self) -> bool {
+        self.baseline_valid
+    }
+
+    pub(crate) fn recovered_conflict(&self) -> bool {
+        self.recovered_conflict
     }
 
     pub fn reveal(&mut self, range: Range<usize>) {
@@ -250,6 +374,9 @@ impl Document {
     pub fn mark_saved(&mut self, path: PathBuf) {
         self.path = Some(path);
         self.saved = self.buffer.clone();
+        self.baseline_epoch = self.baseline_epoch.wrapping_add(1);
+        self.baseline_valid = true;
+        self.recovered_conflict = false;
         self.dirty = false;
     }
 
@@ -348,7 +475,7 @@ impl Document {
         (self.line_starts, self.column_checkpoints) =
             index_lines(&self.buffer.text, self.buffer.lines());
         self.revision = self.revision.wrapping_add(1);
-        self.dirty = self.buffer != self.saved;
+        self.dirty = !self.baseline_valid || self.buffer != self.saved;
         if !self.dirty {
             self.buffer = self.saved.clone();
         }
@@ -447,24 +574,15 @@ fn push_history(history: &mut VecDeque<History>, change: History) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::advanced::text::{LineHeight, Wrapping, editor::Editor as _, highlighter::PlainText};
-    use iced::{Font, Pixels, Point, Size, Vector};
+    use iced::advanced::text::Wrapping;
+    use iced::{Point, Vector};
 
     fn document(text: &str) -> Document {
         Document::from_bytes("notes.txt".into(), text.as_bytes()).unwrap()
     }
 
     fn layout(document: &mut Document, width: f32, height: f32, size: f32, wrap: Wrapping) {
-        document.content.with_editor_mut(|editor| {
-            editor.update(
-                Size::new(width, height),
-                Font::MONOSPACE,
-                Pixels(size),
-                LineHeight::Relative(1.3),
-                wrap,
-                &mut PlainText,
-            );
-        });
+        document.layout_for_test(width, height, size, wrap);
     }
 
     #[test]

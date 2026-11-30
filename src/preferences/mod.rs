@@ -138,6 +138,7 @@ pub struct Preferences {
     pub animations: bool,
     pub editor_font: EditorFont,
     pub font_size: FontSize,
+    pub restore_session: bool,
 }
 
 impl Default for Preferences {
@@ -151,6 +152,7 @@ impl Default for Preferences {
                 EditorFont::SystemMonospace
             },
             font_size: FontSize(15),
+            restore_session: false,
         }
     }
 }
@@ -185,8 +187,8 @@ impl Preferences {
 
     fn encode(self) -> String {
         format!(
-            "version=1\ntheme={}\nanimations={}\neditor_font={}\nfont_size={}\n",
-            self.theme, self.animations, self.editor_font, self.font_size.0,
+            "version=2\ntheme={}\nanimations={}\neditor_font={}\nfont_size={}\nrestore_session={}\n",
+            self.theme, self.animations, self.editor_font, self.font_size.0, self.restore_session,
         )
     }
 
@@ -210,6 +212,7 @@ impl Preferences {
                     }
                 }
                 "animations" => prefs.animations = value.trim().parse().unwrap_or(prefs.animations),
+                "restore_session" => prefs.restore_session = value.trim().parse().unwrap_or(false),
                 "editor_font" => {
                     if let Some(font) = EditorFont::OPTIONS
                         .into_iter()
@@ -228,7 +231,11 @@ impl Preferences {
                 _ => {}
             }
         }
-        (version.is_none_or(|version| version == 1)).then_some(prefs)
+        let version = version.unwrap_or(1);
+        if version == 1 {
+            prefs.restore_session = false;
+        }
+        matches!(version, 1 | 2).then_some(prefs)
     }
 }
 
@@ -238,6 +245,7 @@ pub enum PreferenceChange {
     Animations(bool),
     Font(EditorFont),
     FontSize(FontSize),
+    RestoreSession(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,15 +254,17 @@ pub enum SettingsField {
     Animations,
     Font,
     FontSize,
+    RestoreSession,
     Close,
 }
 
 impl SettingsField {
-    pub const ORDER: [Self; 5] = [
+    pub const ORDER: [Self; 6] = [
         Self::Theme,
         Self::Animations,
         Self::Font,
         Self::FontSize,
+        Self::RestoreSession,
         Self::Close,
     ];
 }
@@ -278,6 +288,18 @@ mod tests {
     }
 
     #[test]
+    fn v1_migration_keeps_preferences_and_does_not_enable_recovery() {
+        let prefs = Preferences::decode("version=1\ntheme=Light\nanimations=false\neditor_font=Figtree\nfont_size=20\nrestore_session=true").unwrap();
+        assert_eq!(prefs.theme, ThemeMode::Light);
+        assert_eq!(prefs.editor_font, EditorFont::Figtree);
+        assert_eq!(prefs.font_size, FontSize(20));
+        assert!(!prefs.animations);
+        assert!(!prefs.restore_session);
+        assert!(!Preferences::default().restore_session);
+        assert!(prefs.encode().starts_with("version=2\n"));
+    }
+
+    #[test]
     fn preferences_round_trip_and_persist_animation_off() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("mono").join("preferences.conf");
@@ -287,6 +309,7 @@ mod tests {
             animations: false,
             editor_font: EditorFont::Figtree,
             font_size: FontSize(20),
+            restore_session: true,
         };
         initial.save(&path).unwrap();
         changed.save(&path).unwrap();

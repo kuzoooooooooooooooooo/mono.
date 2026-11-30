@@ -1,4 +1,9 @@
-use std::{fmt, ops::Range, sync::Arc};
+use std::{
+    fmt,
+    io::{self, Write},
+    ops::Range,
+    sync::Arc,
+};
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -20,7 +25,7 @@ impl fmt::Display for EncodingError {
 impl std::error::Error for EncodingError {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ending {
+pub(crate) enum Ending {
     Lf,
     CrLf,
     Cr,
@@ -121,9 +126,19 @@ impl Buffer {
         }
     }
 
-    pub(super) fn decode(mut bytes: Vec<u8>) -> Result<(Self, bool), EncodingError> {
+    pub(super) fn decode(bytes: Vec<u8>) -> Result<(Self, bool), EncodingError> {
         let has_bom = bytes.starts_with(BOM);
+        Self::decode_with_bom(bytes, has_bom).map(|buffer| (buffer, has_bom))
+    }
+
+    pub(super) fn decode_with_bom(
+        mut bytes: Vec<u8>,
+        has_bom: bool,
+    ) -> Result<Self, EncodingError> {
         if has_bom {
+            if !bytes.starts_with(BOM) {
+                return Err(EncodingError::InvalidUtf8);
+            }
             bytes.drain(..BOM.len());
         }
         let text = String::from_utf8(bytes).map_err(|_| EncodingError::InvalidUtf8)?;
@@ -135,30 +150,34 @@ impl Buffer {
         } else {
             Self::from_lf(text)
         };
-        Ok((buffer, has_bom))
+        Ok(buffer)
     }
 
     pub(super) fn encode(&self, has_bom: bool) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.text.len() + usize::from(has_bom) * BOM.len());
-        if has_bom {
-            bytes.extend_from_slice(BOM);
-        }
+        self.write_encoded(has_bom, &mut bytes)
+            .expect("writing to a Vec");
+        bytes
+    }
 
+    pub(super) fn write_encoded(&self, has_bom: bool, output: &mut impl Write) -> io::Result<()> {
+        if has_bom {
+            output.write_all(BOM)?;
+        }
         if matches!(self.endings, Endings::Uniform(Ending::Lf, _)) {
-            bytes.extend_from_slice(self.text.as_bytes());
-            return bytes;
+            return output.write_all(self.text.as_bytes());
         }
         let mut lines = self.text.split('\n');
-        bytes.extend_from_slice(lines.next().unwrap_or_default().as_bytes());
+        output.write_all(lines.next().unwrap_or_default().as_bytes())?;
         for (ending, line) in self.endings.iter(0..self.endings.len()).zip(lines) {
-            bytes.extend_from_slice(match ending {
+            output.write_all(match ending {
                 Ending::Lf => b"\n",
                 Ending::CrLf => b"\r\n",
                 Ending::Cr => b"\r",
-            });
-            bytes.extend_from_slice(line.as_bytes());
+            })?;
+            output.write_all(line.as_bytes())?;
         }
-        bytes
+        Ok(())
     }
 
     pub(super) fn preferred_ending(&self) -> Ending {

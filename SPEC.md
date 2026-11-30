@@ -1,6 +1,6 @@
-# mono.notepad · Phase 03.1
+# mono.notepad · Phase 04
 
-Version **0.1.0-alpha.3.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.4** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, zoom, Find and Replace, and Go to Line work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
@@ -8,6 +8,7 @@ Version **0.1.0-alpha.3.1** targets Windows 10 and Windows 11 x64. The editor su
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | Executable entry point, Windows GUI subsystem, and Iced window configuration |
 | `src/app.rs` | Tab and window lifecycle, close transactions, command dispatch, and menu state |
+| `src/session.rs`, `src/app/recovery.rs` | Local recovery format, storage ownership, and session lifecycle |
 | `src/editor/` | Text state, history, encoding, line endings, and statistics |
 | `src/platform/` | Native file pickers, file reveal, file I/O, and Windows system appearance |
 | `src/ui/`, `src/theme/` | Widget layout and mono. visual styles |
@@ -31,23 +32,41 @@ The existing Windows dependency licenses are supplemented by caseless (MIT) and 
 
 - A 36 px custom title bar and 25 px status bar use Iced logical coordinates. Winit handles native drag, edge and corner resize, minimize, maximize and restore. Double-click the empty title region to toggle maximize. The Windows build embeds the original document icon in the executable.
 - Click the document icon or press F10 for File, Edit, View, and Help. Arrow keys, Tab and Enter navigate menus. Escape and outside clicks dismiss them. Shift+F10 opens the active tab's context menu. Ctrl+Tab and Ctrl+Shift+Tab cycle tabs.
-- Right-click a tab for Close, Close others, Close left, Close right, and Close all. Middle-click closes one tab. Copy file path and Reveal in File Explorer require an on-disk path. The Linux development build opens the containing folder through the desktop opener.
+- Right-click a tab for Close tab, Close other tabs, Close tabs to the left, and Close tabs to the right. The clicked tab anchors these actions even when inactive. Middle-click closes one tab. Copy file path and Reveal in File Explorer require an on-disk path. The Linux development build opens the containing folder through the desktop opener.
 - Close operations collect stable target IDs and present dirty-document prompts in tab order. All targeted tabs remain open until the prompts are resolved. Cancel keeps unsaved edits and restores the original selection. Successful saves remain on disk. Closing every tab creates a blank one.
 - Tab overflow scrolls horizontally and leaves space for the plus, drag region, and caption controls. Status shows a one-based logical line and Unicode-scalar column at the caret.
 
 ## Appearance and editor preferences
 
-- Settings is under File and has two sections. Appearance has Dark, Light, and System plus an Animations on/off switch. Editor has a font family chooser and sizes 12, 13, 14, 15, 16, 18, 20, and 24 px.
+- Settings is under File. Appearance has Dark, Light, and System plus an Animations on/off switch. Editor has a font family chooser and sizes 12, 13, 14, 15, 16, 18, 20, and 24 px. Session has an off-by-default Restore previous session switch and the description “Reopen tabs and unsaved drafts.”
 - Dark, motion on, and 15 px are the defaults. The editor defaults to Consolas on Windows when installed and system monospace otherwise. Installed Cascadia Mono and Segoe UI are offered along with embedded Figtree and system monospace. A missing configured face falls back to system monospace. Zoom multiplies the base size independently. The Figtree UI font and document state are independent of the editor choices.
-- The versioned `preferences.conf` lives under `%LOCALAPPDATA%\mono.notepad` on Windows, with `%APPDATA%` as a fallback, or under `$XDG_CONFIG_HOME/mono-notepad` on Linux, defaulting to `~/.config/mono-notepad`. It stores four preferences as text. Missing or unreadable files fall back to defaults. Invalid values use their defaults, and unsupported schema versions recover to the default configuration. Writes use a same-directory temporary file and atomic replacement. If the preferences file itself is open in the editor, settings changes stay in memory and the dialog reports the failed save.
+- The versioned `preferences.conf` lives under `%LOCALAPPDATA%\mono.notepad` on Windows, with `%APPDATA%` as a fallback, or under `$XDG_CONFIG_HOME/mono-notepad` on Linux, defaulting to `~/.config/mono-notepad`. Schema version 2 stores five preferences as text. Version 1 retains all earlier values and defaults recovery to off. Missing or unreadable files fall back to defaults. Invalid values use their defaults, and unsupported schema versions recover to the default configuration. Writes use a same-directory temporary file and atomic replacement. If the preferences file itself is open in the editor, settings changes stay in memory and the dialog reports the failed save.
 - System mode reads the current per-user Windows app theme and watches registry notifications for changes. The watcher blocks between notifications. Linux currently uses Dark for System. Manual Windows desktop testing is required for live changes and picker appearance.
 - Iced frame events drive short transitions only while active. Main and context menus open over 100 ms, cascading submenus open over 80 ms, and outgoing application, context, and submenu surfaces fade for 60 ms without accepting input. Settings option lists open over 80 ms and close immediately. Iced owns the option-list overlay lifecycle, so the selector border and fill settle after closure over 60 ms. Enabling the motion switch blends its colors over 100 ms. Disabling motion cancels all transitions. Tab and hover fills remain 80 ms, and the modal scrim remains 120 ms. Editor, theme switching, and toggle geometry are immediate.
-- Settings ends after Font size. Preference storage and version access through Help → About are unchanged.
+- Settings ends after the Session switch. Preference storage and version access through Help → About are unchanged.
 - Windows system appearance uses `windows-sys`, already present in the locked graph, as a direct Windows-only dependency. Upstream dependencies, the renderer, and the bundled font are otherwise unchanged.
+
+## Session recovery
+
+### Storage and persistence
+
+- Recovery is optional and stores local unencrypted drafts. The Windows root is `%LOCALAPPDATA%\mono.notepad\recovery`, with the preferences directory as a fallback. Linux uses `$XDG_STATE_HOME/mono-notepad/recovery`, then `~/.local/state/mono-notepad/recovery`, then the preferences directory when needed.
+- A process holds the OS lock in `owner.lock` for the active store. Other windows report that recovery is occupied and use the ordinary save prompts. They can open and edit files as usual. Restart after the owner closes to restore the shared session. The owning window can disable recovery and release the lock after cleaning.
+- `current/session.tsv` uses version 1, with a header and one record per tab in display order. It contains the active tab ID, wrap, zoom, native path, cursor and selection anchor, first visible logical line and inner offset, and horizontal offset. The paths use hex-encoded Windows UTF-16LE or Unix native path bytes. Dirty records also carry BOM and preferred newline information, with each existing line ending retained in the draft bytes. Recovery uses an ordinary selection anchor. Undo, redo, transient search state, and render caches are omitted.
+- Clean files reopen from disk and the editor clamps restored carets and viewports to current content. Open validates and loads all available tabs on the recovery worker at startup, including inactive clean tabs. This makes the restored tab strip accurate and can increase startup time and memory with many large files. The usual bounded layout cache still applies.
+- The editor schedules a write after about 750 ms of inactivity and after at most 2 seconds of sustained changes when the worker is free. One write runs at a time. The worker streams UTF-8 through a buffer from shared immutable text and only writes changed drafts and required baselines. Each new blob is flushed before atomic manifest replacement. Before acknowledging an explicit close or window shutdown the worker verifies reused blobs by streaming their checksum, and regenerates invalid copies from live text. Retired blobs are removed after the commit is durable. Unix synchronizes directory metadata where required. The Windows implementation flushes files and uses same-directory replacement. OS and disk behavior still govern power-loss durability.
+
+### Close, crashes, and external changes
+
+- With an available store and recovery enabled, normal window close waits for the final commit. Failed commits offer Cancel or Review changes, which opens the existing Save, Discard, or Cancel workflow. Explicit dirty tab closes always ask. A successful explicit close commits the tab's exclusion before applying the close to the window.
+- A crash or forced quit restores the last successful commit. Recent changes may be missing. Startup keeps readable entries when other rows or files fail. Damaged, unsupported, or interrupted copies are moved to `preserved-*/session` for manual recovery. If moving the data fails, the app reports the storage problem and leaves the current files in place. Copy drafts outside the recovery directory before opening them. The current store is cleaned when recovery is disabled, with unknown or unresolved copies preserved and cleanup failures reported. Turning it off leaves live drafts in the editor.
+- A dirty file-backed draft retains its save baseline. Recovery compares the current on-disk bytes exactly and reports changed, redirected, missing, or inaccessible originals. Ordinary Save retains its external-modification protection and a recovered conflict routes to Save As. A missing or invalid baseline blocks a same-path save. Saving to another location requires the ordinary overwrite confirmation where applicable. Blob length and a checksum detect accidental damage. Original-file safety relies on exact comparison with the baseline. Recovery writes stay in the private recovery directory.
 
 ## Viewport and selection
 
 The Iced TextEditor uses the native Cosmic Text buffer for both axes. Scrollbar travel maps to the scrollable area and the thumb reflects the viewport portion, subject to a 24 px minimum. A widget reserves a stable 14 px gutter and delegates text, focus, keyboard movement, and IME to the existing TextEditor. Wheel, track paging, thumb dragging, Page Up and Down, Ctrl+Home and Ctrl+End, and caret movement act on that viewport. Offsets remain with each tab and clamp after changes to layout. Shift+wheel pans unwrapped text horizontally. Word wrap clears the horizontal offset.
+
+With Animations on, discrete wheel lines and scrollbar track paging use a 120 ms cubic ease-out. Repeated deltas accumulate in one target. Reversing direction starts from the displayed offset. The thumb tracks the native buffer on every frame, and the app requests frames only until the target is reached. Pixel and fractional line input remain immediate, as do thumb dragging, selection and edge scrolling, keyboard movement, match reveals, and Go to Line. Iced exposes the wheel delta but cannot identify every input device, so a touchpad reporting whole-line steps follows the discrete path. Tab switches, layout changes, selection, and direct navigation cancel the transition at the displayed viewport.
 
 The geometry index uses actual laid-out visual rows and widths for visited lines. Small documents are measured completely. For larger documents, unvisited lines contribute an estimate until Cosmic Text lays them out. A thumb can adjust as previously unmeasured lines come into view. The app avoids shaping all of a large file to compute its initial scrollbar. A 7 px thumb, neutral tones, and immediate hover and drag states keep scrollbar input direct. The thumb has no timed color transition.
 
@@ -67,7 +86,7 @@ Iced attempts per-monitor Windows DPI awareness and rasterizes at the physical s
 
 Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer and save baseline. Common edits use reversible history deltas and large edits can retain shared snapshots. Edits still scan contiguous text for statistics and exact dirty detection. Initial search, Replace all, and first shaping of an extremely long line can take longer on large documents. The editor retains visible layout and a nearby scrolling margin. Linux measurements give development comparisons only.
 
-Custom caption controls use Iced widgets. The native Windows 11 Snap Layouts flyout on maximize-button hover and native screen-reader exposure for the custom controls are unavailable. Iced/Winit delegate normal movement and resizing to the OS. Windows edge Snap, keyboard Snap shortcuts, mixed-DPI monitor transitions, and taskbar work-area behavior require Windows desktop verification. Builds are unsigned, and this phase has no installer, crash recovery, autosave, session restoration, or live reload for external edits.
+Custom caption controls use Iced widgets. The native Windows 11 Snap Layouts flyout on maximize-button hover and native screen-reader exposure for the custom controls are unavailable. Iced/Winit delegate normal movement and resizing to the OS. Windows edge Snap, keyboard Snap shortcuts, mixed-DPI monitor transitions, and taskbar work-area behavior require Windows desktop verification. Builds are unsigned. The stable roadmap covers the installer and file associations. External changes are detected at recovery and save time.
 
 A Linux x86-64 release microbenchmark measured 200 pointer drags that each changed the caret, plus separate layout, selection geometry, and status-column calls at 900 × 500 logical px and a 15 px editor font. The many-line wrapped cases extended a selection anchored near the start while the viewport was near the end. Numbers are per-call means in microseconds and exclude window composition and first shaping.
 
@@ -84,7 +103,7 @@ For a 10,595,000-byte Linux sample with 390,000 literal matches, the first Unico
 
 ## Phase 03.1 memory profile
 
-The owner reported 6.8 MB for an empty Windows process, 134.4 MB for mono.notepad with the 5 MiB fixture, and 106.1 MB for Windows Notepad with the same fixture. These are the owner's Task Manager observations. Windows desktop measurements for Phase 03.1 remain pending. The target is under 50 MB with this file on Windows. The Linux data below use different counters.
+The owner reported 6.8 MB for an empty Windows process and, with the exact 5 MiB fixture, 134.4 MB for Phase 03, 39.2 MB for Phase 03.1, and 106.1 MB for Windows Notepad. Phase 03.1 met the under-50 MB target in the owner's Windows Task Manager test. The Linux data below use different counters.
 
 The exact fixture has 5,242,880 bytes, 298,938 logical lines, 298,937 LF separators, and SHA-256 `daad58b316d89983074fda92caee805c95cb292f13036ca6688f0dac552aff4e`. It has no BOM or final newline. [Fixture generator](tools/generate-memory-fixture.py)
 

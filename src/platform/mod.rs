@@ -168,6 +168,56 @@ pub fn preferences_path() -> Option<PathBuf> {
     Some(base.join(directory).join("preferences.conf"))
 }
 
+pub(crate) fn recovery_path(preferences: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        absolute_env("LOCALAPPDATA")
+            .map(|base| base.join("mono.notepad").join("recovery"))
+            .or_else(|| preferences.parent().map(|folder| folder.join("recovery")))
+    } else {
+        absolute_env("XDG_STATE_HOME")
+            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
+            .map(|base| base.join("mono-notepad").join("recovery"))
+            .or_else(|| preferences.parent().map(|folder| folder.join("recovery")))
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect();
+    (!units.contains(&0)).then(|| PathBuf::from(std::ffi::OsString::from_wide(&units)))
+}
+
+#[cfg(unix)]
+pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(unix)]
+pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    (!bytes.contains(&0)).then(|| PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
 fn absolute_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)

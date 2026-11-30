@@ -71,7 +71,7 @@ fn status(app: &App) -> Element<'_, Message> {
     } else {
         "UTF-8"
     };
-    let stats = row![
+    let mut stats = row![
         text(format!("Ln {line}, Col {column}"))
             .size(theme::UI_TEXT)
             .style(|scheme| text::Style {
@@ -97,6 +97,13 @@ fn status(app: &App) -> Element<'_, Message> {
     ]
     .spacing(16)
     .align_y(Alignment::Center);
+
+    if let Some(warning) = app.recovery_warning() {
+        stats = stats.push(hint(
+            text("Session recovery notice").size(theme::UI_SMALL),
+            warning,
+        ));
+    }
 
     container(stats)
         .width(Fill)
@@ -142,6 +149,20 @@ fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {
                 env!("CARGO_PKG_VERSION")
             ),
             row![prompt_button("OK", Choice::Cancel, true)],
+        ),
+        Notice::RecoveryProgress(message) => (message, String::new(), row![]),
+        Notice::RecoveryDetails(message) => (
+            "Session recovery",
+            message.to_owned(),
+            row![prompt_button("OK", Choice::Cancel, true)],
+        ),
+        Notice::RecoveryCloseFailed(message) => (
+            "Could not save the session",
+            message.to_owned(),
+            row![
+                prompt_button("Cancel", Choice::Cancel, false),
+                prompt_button("Review changes", Choice::Discard, true),
+            ],
         ),
         Notice::Settings(_) | Notice::GoToLine => unreachable!("handled by the dialog view"),
         Notice::Error(message) => (

@@ -18,7 +18,6 @@ pub enum TabAction {
     Others,
     Left,
     Right,
-    All,
     CopyPath,
     Reveal,
 }
@@ -30,7 +29,6 @@ impl TabAction {
             Self::Others => index != target,
             Self::Left => index < target,
             Self::Right => index > target,
-            Self::All => true,
             Self::CopyPath | Self::Reveal => false,
         }
     }
@@ -94,7 +92,6 @@ impl TabAvailability {
             ),
             item("Close tabs to the left", TabAction::Left, self.left),
             item("Close tabs to the right", TabAction::Right, self.right),
-            item("Close all tabs", TabAction::All, true),
             copy_path,
             item("Reveal in File Explorer", TabAction::Reveal, self.has_path),
         ]

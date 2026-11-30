@@ -2,6 +2,7 @@ mod app;
 pub mod editor;
 mod platform;
 mod preferences;
+mod session;
 mod theme;
 mod ui;
 

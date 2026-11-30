@@ -21,23 +21,18 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
     );
 
     let toggle_weight = app.motion.toggle_weight(now);
-    let animate = row![
-        text(if prefs.animations { "On" } else { "Off" })
-            .size(theme::UI_TEXT)
-            .line_height(theme::UI_LINE_HEIGHT),
-        toggler(prefs.animations)
-            .size(16)
-            .on_toggle(|value| Message::Preference(PreferenceChange::Animations(value)))
-            .style(move |scheme, status| {
-                let mut style = theme::toggle(scheme, status, toggle_weight);
-                if focus == Some(Animations) {
-                    style.background_border_color = theme::tokens(scheme).accent;
-                }
-                style
-            }),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let animate = switch(
+        prefs.animations,
+        focus == Some(Animations),
+        toggle_weight,
+        PreferenceChange::Animations,
+    );
+    let restore = switch(
+        prefs.restore_session,
+        focus == Some(RestoreSession),
+        1.0,
+        PreferenceChange::RestoreSession,
+    );
 
     let font = select(
         app,
@@ -76,11 +71,7 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
         column![
             secondary("APPEARANCE"),
             field("Theme", Some("Application color scheme"), theme_picker),
-            field(
-                "Animations",
-                Some("Subtle interface transitions"),
-                animate.into()
-            ),
+            field("Animations", Some("Subtle interface transitions"), animate),
         ]
         .spacing(6),
         super::divider(),
@@ -88,6 +79,16 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
             secondary("EDITOR"),
             field("Font family", None, font),
             field("Font size", None, font_size),
+        ]
+        .spacing(6),
+        super::divider(),
+        column![
+            secondary("SESSION"),
+            field(
+                "Restore previous session",
+                Some("Reopen tabs and unsaved drafts"),
+                restore
+            ),
         ]
         .spacing(6),
     ]
@@ -101,6 +102,32 @@ pub fn dialog(app: &App, focus: Option<SettingsField>) -> Element<'_, Message> {
         .width(440)
         .style(theme::panel)
         .into()
+}
+
+fn switch(
+    value: bool,
+    focused: bool,
+    weight: f32,
+    change: fn(bool) -> PreferenceChange,
+) -> Element<'static, Message> {
+    row![
+        text(if value { "On" } else { "Off" })
+            .size(theme::UI_TEXT)
+            .line_height(theme::UI_LINE_HEIGHT),
+        toggler(value)
+            .size(16)
+            .on_toggle(move |value| Message::Preference(change(value)))
+            .style(move |scheme, status| {
+                let mut style = theme::toggle(scheme, status, weight);
+                if focused {
+                    style.background_border_color = theme::tokens(scheme).accent;
+                }
+                style
+            }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn field<'a>(

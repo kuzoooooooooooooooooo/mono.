@@ -139,6 +139,7 @@ struct ScrollState {
     drag: Option<(Axis, f32)>,
     hover: Option<Axis>,
     shift: bool,
+    selecting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -374,6 +375,7 @@ impl Widget<Message, Theme, Renderer> for EditorArea<'_> {
             state.drag = None;
             state.hover = None;
             state.shift = false;
+            state.selecting = false;
         } else {
             let bars = self.bars(bounds, view);
             let hovered = pointer.and_then(|point| {
@@ -396,16 +398,21 @@ impl Widget<Message, Theme, Renderer> for EditorArea<'_> {
                         let grab = (bar.axis.coord(point) - bar.axis.coord(bar.thumb.position()))
                             / bar.axis.length(bar.thumb.size());
                         state.drag = Some((bar.axis, grab));
+                        shell.publish(Message::InterruptScroll);
                     } else {
                         let direction =
                             (bar.axis.coord(point) - bar.axis.coord(bar.thumb.position())).signum();
-                        match bar.axis {
-                            Axis::Vertical => next.y += direction * view.size.height,
-                            Axis::Horizontal => next.x += direction * view.size.width,
-                        }
+                        let page = match bar.axis {
+                            Axis::Vertical => Vector::new(0.0, direction * view.size.height),
+                            Axis::Horizontal => Vector::new(direction * view.size.width, 0.0),
+                        };
+                        shell.publish(Message::EditorScrollBy(page, true));
                     }
                     shell.capture_event();
                     shell.request_redraw();
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    state.selecting = cursor.is_over(bounds);
                 }
                 Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                     let axis = hovered.map(|bar| bar.axis);
@@ -430,19 +437,23 @@ impl Widget<Message, Theme, Renderer> for EditorArea<'_> {
                     shell.request_redraw();
                     shell.capture_event();
                 }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    state.selecting = false;
+                }
                 Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
-                    let delta = match delta {
-                        mouse::ScrollDelta::Lines { x, y } => {
-                            Vector::new(*x, *y) * (view.line_height * 3.0)
-                        }
-                        mouse::ScrollDelta::Pixels { x, y } => Vector::new(*x, *y),
+                    let (distance, discrete) = match delta {
+                        mouse::ScrollDelta::Lines { x, y } => (
+                            Vector::new(*x, *y) * (view.line_height * 3.0),
+                            (x.round() - x).abs() < 0.01 && (y.round() - y).abs() < 0.01,
+                        ),
+                        mouse::ScrollDelta::Pixels { x, y } => (Vector::new(*x, *y), false),
                     };
-                    if state.shift && !self.wrap {
-                        next.x -= delta.x + delta.y;
+                    let delta = if state.shift && !self.wrap {
+                        Vector::new(-distance.x - distance.y, 0.0)
                     } else {
-                        next.x -= delta.x;
-                        next.y -= delta.y;
-                    }
+                        distance * -1.0
+                    };
+                    shell.publish(Message::EditorScrollBy(delta, discrete && !state.selecting));
                     shell.capture_event();
                 }
                 _ => {}
