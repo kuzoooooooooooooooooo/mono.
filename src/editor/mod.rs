@@ -74,6 +74,17 @@ impl Document {
         self.path.as_deref()
     }
 
+    pub fn cursor_position(&self) -> (usize, usize) {
+        let cursor = self.content.cursor().position;
+        let column = self.content.line(cursor.line).map_or(0, |line| {
+            line.text
+                .char_indices()
+                .take_while(|(offset, _)| *offset < cursor.column)
+                .count()
+        });
+        (cursor.line + 1, column + 1)
+    }
+
     pub fn title(&self) -> String {
         self.path().and_then(Path::file_name).map_or_else(
             || "Untitled".into(),

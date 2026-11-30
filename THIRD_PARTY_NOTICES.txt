@@ -1,4 +1,4 @@
-Third-party notices for mono.notepad 0.1.0-alpha.1 (Windows x64)
+Third-party notices for mono.notepad 0.1.0-alpha.2 (Windows x64)
 
 The following notices apply to third-party code. Each dependency keeps
 its own license terms. The dependency list is based on Cargo.lock and

@@ -1,11 +1,11 @@
 # Windows x64 smoke checklist
 
-Run the executable from the **mono-notepad-windows-x64** artifact on Windows 10 and Windows 11. Record OS version, CI commit, and outcomes.
+Run `mono-notepad.exe` from the **mono-notepad-windows-x64** artifact on Windows 10 and Windows 11. Record OS version, CI commit, display scales, and outcomes.
 
-1. Launch the executable. Check the title, native frame, and absence of a console. Type immediately and verify the editor has focus, including on a scaled display.
-2. Use Ctrl+N and Ctrl+T. Type independent text, then switch from a longer document to a shorter one and check that the old lines disappear. Inspect the dirty indicators and line, character, encoding, and zoom counters.
-3. Open a UTF-8 file with BOM, Cyrillic, emoji, and mixed line endings. Save it unchanged and compare bytes. Edit a line, save, reopen, and verify its BOM and surviving line endings. Try opening an invalid UTF-8 file and verify the error leaves the current tab intact.
-4. Select all, copy, cut, paste, undo, and redo. Test clipboard exchange with another native app and type using a Cyrillic keyboard layout.
-5. Toggle word wrap with a long line, drag the horizontal scrollbar, and test Ctrl+Plus, Ctrl+Minus, Ctrl+0, and the numeric keypad.
-6. Close a dirty tab and exercise Cancel, Discard, and Save. Cancel the Save As picker from a close prompt. Close the window with multiple dirty tabs and cancel after approving one discard. Verify the tabs and unsaved edits remain.
-7. Save As to a different filename and check the tab title and contents. Confirm and cancel an overwrite from the native dialog. Modify a file externally and confirm Save reports the conflict while the editor retains its edits.
+1. Check the executable and taskbar icon. Launch and type immediately. Confirm that the custom title bar appears without a console. Drag from empty chrome, resize all edges and corners, double-click to maximize and restore, and use each caption button. Verify that tabs and buttons never start window dragging.
+2. Drag the window between monitors at different scaling factors, including a monitor positioned left of the primary one. Check text, hit areas, resize edges, maximize work area, and restore bounds. Exercise edge drag and Windows keyboard Snap. The hover Snap Layouts flyout is unavailable for the custom maximize button.
+3. Open the brand menu with the mouse and F10. Test category hover, arrow keys, Tab, Enter, disabled items, Escape, and clicking outside. Check Help → About for the version and slogan.
+4. Create enough tabs to overflow. Check scrolling, the selected tab's visibility, Ctrl+Tab and Ctrl+Shift+Tab, and access to plus and caption buttons. Switch from a long document to a short one and check that old text clears.
+5. Right-click an inactive middle tab and verify Close others, left, and right relative to that tab. Test boundary-disabled actions. Middle-click a tab to close it. Test Copy file path and Reveal in File Explorer against a saved tab and confirm both are disabled for a new tab.
+6. Invoke Close all with multiple dirty tabs and a clean tab. Discard the first draft and cancel the next prompt. Check that all tabs and drafts remain. Repeat while saving one draft, canceling a Save As picker, and then canceling the close. Verify the saved baseline and preserved drafts. Verify that successful Close all leaves one blank tab and that the title bar close button and Alt+F4 protect unsaved edits.
+7. Open UTF-8 text with BOM, Cyrillic, emoji, and mixed line endings. Verify cursor coordinates, live counts, wrap, zoom, clipboard, undo, and redo. Save unchanged and compare bytes. Edit one line, save, and check the BOM and surviving line endings. Check invalid UTF-8 rejection and external modification protection. Confirm and cancel a Save As overwrite.

@@ -2,7 +2,7 @@
 
 *Just you and your words.*
 
-mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.1** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, and live document statistics.
+mono.notepad is a lightweight native text editor from mono. for 64-bit Windows 10 and Windows 11. Version **0.1.0-alpha.2** includes document tabs, multiline editing, UTF-8 file open and save, undo and redo, clipboard commands, word wrap, zoom, and live document statistics.
 
 ## Download the Windows build
 
@@ -26,6 +26,8 @@ The executable runs on Windows x64 without Rust, Cargo, Git, or VS Code. Access 
 | Ctrl+A | Select all |
 | Ctrl+C, Ctrl+X or Ctrl+V | Copy, cut or paste |
 | Ctrl+Plus, Ctrl+Minus or Ctrl+0 | Zoom in, zoom out or reset |
+
+Click the document icon or press F10 to open the application menu. Right-click a tab or press Shift+F10 for tab actions. Middle-click closes a tab, and Ctrl+Tab cycles tabs.
 
 Use **View → Word wrap** to switch between wrapping and horizontal scrolling. The dot on a tab marks unsaved changes. Closing a modified tab or the window prompts you to save, discard, or cancel.
 

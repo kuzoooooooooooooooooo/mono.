@@ -135,3 +135,12 @@ fn ignored_edits_and_rejected_paste_do_not_change_the_document() {
     assert!(!doc.is_dirty());
     assert!(!doc.can_undo());
 }
+
+#[test]
+fn cursor_column_counts_unicode_scalars_on_the_logical_line() {
+    let mut doc = Document::default();
+    assert_eq!(doc.cursor_position(), (1, 1));
+    doc.perform(Action::Edit(Edit::Paste(Arc::new("Привет\n中é🙂".into()))))
+        .unwrap();
+    assert_eq!(doc.cursor_position(), (2, 4));
+}

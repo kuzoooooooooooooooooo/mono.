@@ -1,30 +1,52 @@
 # mono. design
 
-**mono.notepad** · Just you and your words.
-
-The window uses native decorations and opens at 1000 × 700 logical pixels. A full-width editor sits between two compact navigation rows and a status strip. Surfaces are flat, with fine borders and a single accent color for emphasis.
+mono.notepad opens at 1000 × 700 logical pixels. A single 36 px title bar holds the document icon and application menu, tabs, new tab button, drag space, and window controls. A 24 px status bar leaves the rest of the window to the editor.
 
 | Role | Color |
 | --- | --- |
-| Window background | `#101012` |
-| Editor background | `#111113` |
-| Secondary surface | `#19191C` |
-| Elevated surface | `#252529` |
-| Border | `#303034` |
-| Primary text | `#F1F1F3` |
+| Window chrome | `#050506` |
+| Editor | `#0C0C0D` |
+| Menu surface | `#111113` |
+| Active tab | `#202023` |
+| Hover | `#252529` |
+| Borders | `#242426` |
+| Primary text | `#E8E8EB` |
 | Secondary text | `#929297` |
-| Accent | `#B5BDED` |
+| Muted text | `#777780` |
+| Product accent | `#B5BDED` |
 
-## Typography and spacing
+Use a system sans-serif for controls and Consolas on Windows for the editor. The editor defaults to 15 logical px and uses advanced shaping and system font fallback. Keep its padding at 12 px vertically and 16 px horizontally.
 
-Use the Iced system sans-serif font for chrome at 13 px, 12 px for statistics and shortcut hints, and 18 px for dialog titles. Use Consolas on Windows and the system monospace on Linux for the editor. The editor defaults to 15 px at 100% zoom and uses font fallback and advanced shaping for Unicode text.
+The local app mark is an outlined document with a lavender line. The executable and taskbar use a rasterized version of the same mark. Caption icons fit a 16 px box. Use flat surfaces, one-pixel borders, and 4–6 px corner radii.
 
-Use a 4 px and 8 px spacing grid. The navigation rows use compact controls with 4 px corner radii. Menus and confirmation panels use 8 px radii. The editor has 12 px vertical padding and 16 px horizontal padding.
+- **Title bar.** The unused space between the plus and window controls is the drag region. Reserve frame edges and corners for native resize requests. Double-clicking the drag region toggles maximize and restore.
+- **Tabs.** A filled surface marks the active tab, and lavender marks unsaved changes. A contextual outline identifies the clicked tab without selecting it. Ellipsized titles have tooltips. The tab strip scrolls while the plus and window controls stay visible.
+- **Menus.** Use 26 px rows, trailing shortcut labels, muted disabled actions, and a lavender outline on the selected row. Hover or activate a category to show its commands. Escape and outside clicks dismiss menus.
+- **Status.** Place the cursor location first, then logical line and character counts. Encoding and zoom align to the right.
+- **Prompts.** Dim the editor while asking about unsaved changes. Show the affected tab and preserve drafts until every confirmation in the operation is resolved.
 
-## Components
+## mono. identity
 
-- **Menu bar.** File, Edit, and View organize the editor commands. Menus show shortcut hints and disable unavailable actions.
-- **Tabs.** The active tab uses a bordered secondary surface and accent label. A dot marks a modified document. Each tab has a close control and the row scrolls when it overflows. The plus button remains visible.
-- **Editor.** Keep the view aligned with the text. Style the selection with the accent color at reduced opacity. Word wrap starts enabled. Zoom changes the editor font without resizing the surrounding controls.
-- **Status bar.** Show logical lines, Unicode character count, encoding, and zoom. Keep encoding and zoom on the right.
-- **Dialogs.** Opening and saving use native file pickers. Prompts dim the window and keep the active document visible. The accent marks the Save action, and Cancel preserves the current editing state.
+| Role | Text |
+| --- | --- |
+| Brand | mono. |
+| Primary slogan | Small apps. No bloat. |
+| Secondary slogan | Designed to be different. |
+| mono.notepad tagline | Just you and your words. |
+
+### Official manifesto
+
+Software should feel invisible.
+
+Fast to open. Easy to use. Hard to replace.
+
+- No unnecessary features.
+- No forced accounts.
+- No ads. No tracking.
+- No telemetry.
+- Your data stays yours.
+- Your computer. Your control.
+
+### Privacy
+
+Operate locally. Do not add telemetry, automatic crash reporting, analytics, tracking, unnecessary network requests, or remote assets.

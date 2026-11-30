@@ -1,17 +1,17 @@
-# mono.notepad · Phase 01
+# mono.notepad · Phase 02
 
-Version **0.1.0-alpha.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux is a development platform for this phase.
+Version **0.1.0-alpha.2** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
 | Path | Responsibility |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | Executable entry point, Windows GUI subsystem, and Iced window configuration |
-| `src/app.rs` | Tab and window lifecycle, command dispatch, and open and save flows |
+| `src/app.rs` | Tab and window lifecycle, close transactions, command dispatch, and menu state |
 | `src/editor/` | Text state, history, encoding, line endings, and statistics |
-| `src/platform/` | Native file pickers and file I/O |
+| `src/platform/` | Native file pickers, file reveal, and file I/O |
 | `src/ui/`, `src/theme/` | Widget layout and mono. visual styles |
-| `assets/` | Reserved for mono. assets |
+| `assets/` | Local icon source, taskbar image, and Windows executable resources |
 | `tests/` | Document integration tests and Windows smoke checklist |
 
 Iced 0.14 uses Tiny Skia and Softbuffer for CPU rendering. The default WGPU feature is disabled to avoid the GPU stack on this small window. Font shaping and fallback use Cosmic Text. RFD supplies native Windows file pickers. Tempfile creates same-directory temporary files for safe replacement. The project has no telemetry, accounts, or background network requests.
@@ -27,11 +27,19 @@ Direct dependencies declare MIT (Iced, RFD) or MIT/Apache-2.0 (Tempfile), and Ti
 - Canonical paths prevent opening or saving over another tab backed by the same path. Confirming Discard while closing the window advances to the next unsaved document. Canceling the window close keeps all open tabs and any edits still unsaved.
 - History caps each undo and redo stack at 100 entries or 4 MiB of text and line endings, retaining at least one snapshot. Wrap and zoom apply across tabs. Zoom ranges from 50% to 200%.
 
+## Window, menus, and tabs
+
+- A 36 px custom title bar and 24 px status bar use Iced logical coordinates. Winit handles native drag, edge and corner resize, minimize, maximize and restore. Double-click the empty title region to toggle maximize. The Windows build embeds the original document icon in the executable.
+- Click the document icon or press F10 for File, Edit, View, and Help. Arrow keys, Tab and Enter navigate menus. Escape and outside clicks dismiss them. Shift+F10 opens the active tab's context menu. Ctrl+Tab and Ctrl+Shift+Tab cycle tabs.
+- Right-click a tab for Close, Close others, Close left, Close right, and Close all. Middle-click closes one tab. Copy file path and Reveal in File Explorer require an on-disk path. The Linux development build opens the containing folder through the desktop opener.
+- Close operations collect stable target IDs and present dirty-document prompts in tab order. All targeted tabs remain open until the prompts are resolved. Cancel keeps unsaved edits and restores the original selection. Successful saves remain on disk. Closing every tab creates a blank one.
+- Tab overflow scrolls horizontally and leaves space for the plus, drag region, and caption controls. Status shows a one-based logical line and Unicode-scalar column at the caret.
+
 ## Performance and alpha limits
 
 Windows targets are under 30 MB of idle RAM, under 300 ms cold startup, an executable under 15 MB, and near-zero idle CPU use. Tiny Skia avoids GPU initialization but repaints with the CPU. The editor keeps a text buffer, save baseline, and bounded snapshots and scans text on edits, which can slow down large documents. Unwrapped lines have a horizontal scrollbar with estimated content width. Keyboard movement does not automatically pan the horizontal viewport.
 
-Windows performance, native dialog behavior, system font fallback, and console suppression require a Windows smoke run. Builds are unsigned, and this phase has no installer, crash recovery, autosave, session restoration, or live reload for external edits.
+Custom caption controls use Iced widgets. The native Windows 11 Snap Layouts flyout on maximize-button hover and native screen-reader exposure for the custom controls are unavailable. Iced/Winit delegate normal movement and resizing to the OS. Windows edge Snap, keyboard Snap shortcuts, mixed-DPI monitor transitions, and taskbar work-area behavior require Windows desktop verification. Builds are unsigned, and this phase has no installer, crash recovery, autosave, session restoration, or live reload for external edits.
 
 ## Roadmap
 

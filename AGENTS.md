@@ -7,3 +7,29 @@
 - Before submitting changes, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`. Use Windows CI and the Windows smoke checklist for changes to the GUI or distribution.
 - Commit `Cargo.lock` with dependency changes. Review compatibility, features, and license terms. Refresh the Windows third-party notices when the shipped dependency graph changes.
 - Keep performance claims tied to measured builds and test environments. Product licensing, release publication, and merging require the project owner's approval.
+
+## mono. identity
+
+| Role | Text |
+| --- | --- |
+| Brand | mono. |
+| Primary slogan | Small apps. No bloat. |
+| Secondary slogan | Designed to be different. |
+| mono.notepad tagline | Just you and your words. |
+
+### Official manifesto
+
+Software should feel invisible.
+
+Fast to open. Easy to use. Hard to replace.
+
+- No unnecessary features.
+- No forced accounts.
+- No ads. No tracking.
+- No telemetry.
+- Your data stays yours.
+- Your computer. Your control.
+
+### Privacy
+
+Operate locally. Do not add telemetry, automatic crash reporting, analytics, tracking, unnecessary network requests, or remote assets.

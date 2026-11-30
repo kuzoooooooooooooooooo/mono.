@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- Unified the application menu, tabs, and window controls in a 36 px near-black title bar.
+- Added an original application icon, keyboard-navigable cascading menus, and an About dialog.
+- Added tab context actions, middle-click close, overflow scrolling, and batch confirmation that preserves drafts on cancellation.
+- Added cursor line and column to the compact status bar.
+
 ## 0.1.0-alpha.1
 
 - Added the native dark editor with tabs, UTF-8 file operations, and unsaved-change prompts.

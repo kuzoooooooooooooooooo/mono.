@@ -103,6 +103,56 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
+#[cfg(windows)]
+pub fn friendly_path(path: &Path) -> PathBuf {
+    let Some(path_str) = path.to_str() else {
+        return path.to_owned();
+    };
+    if let Some(unc) = path_str.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(drive) = path_str.strip_prefix(r"\\?\")
+        && drive.as_bytes().get(1) == Some(&b':')
+    {
+        return PathBuf::from(drive);
+    }
+    path.to_owned()
+}
+
+#[cfg(not(windows))]
+pub fn friendly_path(path: &Path) -> PathBuf {
+    path.to_owned()
+}
+
+#[cfg(windows)]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    // Explorer expects the comma and the quoted filename in one verb argument.
+    let mut argument = std::ffi::OsString::from("/select,\"");
+    argument.push(friendly_path(path));
+    argument.push("\"");
+    std::process::Command::new("explorer.exe")
+        .raw_arg(argument)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("The file needs a parent directory."))?;
+    // Reap the desktop opener without blocking the editor.
+    let mut child = std::process::Command::new("xdg-open")
+        .arg(directory)
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

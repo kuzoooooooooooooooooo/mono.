@@ -1,14 +1,17 @@
 [package]
 name = "mono-notepad"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 publish = false
 description = "mono.notepad — Just you and your words."
 
 [dependencies]
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "thread-pool", "advanced-shaping", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "advanced", "thread-pool", "advanced-shaping", "x11", "wayland"] }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1"
 
 [profile.release]
 opt-level = "s"

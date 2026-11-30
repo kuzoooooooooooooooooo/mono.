@@ -11,6 +11,13 @@ pub fn run() -> iced::Result {
             size: iced::Size::new(1000.0, 700.0),
             min_size: Some(iced::Size::new(480.0, 320.0)),
             exit_on_close_request: false,
+            decorations: false,
+            icon: iced::window::icon::from_rgba(
+                include_bytes!("../assets/mono-notepad.rgba").to_vec(),
+                32,
+                32,
+            )
+            .ok(),
             ..Default::default()
         })
         .theme(theme::dark)
