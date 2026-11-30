@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.2.2
+
+- Simplified tabs to the title, dirty indicator, and close control.
+- Added local settings for Dark, Light, and System appearance, optional motion, editor font, and editor base size.
+- Added subtle tab, menu-hover, and dialog-scrim transitions.
+
 ## 0.1.0-alpha.2.1
 
 - Embedded Figtree Regular for the UI and included its upstream license.

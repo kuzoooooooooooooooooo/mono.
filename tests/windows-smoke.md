@@ -9,3 +9,12 @@ Run `mono-notepad.exe` from the **mono-notepad-windows-x64** artifact on Windows
 5. Right-click an inactive middle tab and verify Close others, left, and right relative to that tab. Test boundary-disabled actions. Middle-click a tab to close it. Test Copy file path and Reveal in File Explorer against a saved tab and confirm both are disabled for a new tab.
 6. Invoke Close all with multiple dirty tabs and a clean tab. Discard the first draft and cancel the next prompt. Check that all tabs and drafts remain. Repeat while saving one draft, canceling a Save As picker, and then canceling the close. Verify the saved baseline and preserved drafts. Verify that successful Close all leaves one blank tab and that the title bar close button and Alt+F4 protect unsaved edits.
 7. Open UTF-8 text with BOM, Cyrillic, emoji, and mixed line endings. Verify cursor coordinates, live counts, wrap, zoom, clipboard, undo, and redo. Save unchanged and compare bytes. Edit one line, save, and check the BOM and surviving line endings. Check invalid UTF-8 rejection and external modification protection. Confirm and cancel a Save As overwrite.
+
+
+## Appearance and preferences
+
+1. Check that clean tabs show only text and a close button. Edit a tab and check the dirty dot. Switch between tabs while motion is enabled.
+2. Open File → Settings. Check both sections and the version footer. Use Tab and arrow keys to change values. Switch between Dark and Light and inspect the editor, menus, tab context menu, pick lists, status bar, tooltips, and save prompts for contrast.
+3. Select System. Change the Windows default app mode under Personalization → Colors while mono.notepad stays open. Verify both directions, then choose an explicit theme and verify that further Windows changes leave the chosen palette in place.
+4. Set an installed editor font and 18 px. Verify the UI remains in Figtree and that English, Ukrainian, and emoji stay legible. Change zoom independently. With an unsaved selection, change settings and confirm the selection, caret, and undo history remain usable.
+5. Turn off Animations and immediately switch tabs or open menus. Check instant feedback. Restart and verify the theme, animation state, font, and size. With a fresh preferences directory, verify Dark, animations on, and 15 px. Use a temporary test profile to check malformed configuration recovery.

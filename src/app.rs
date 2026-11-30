@@ -1,17 +1,25 @@
 mod menu;
+mod motion;
 
 pub use menu::*;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
+
+use motion::Motion;
 
 use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::operation::focus;
 use iced::widget::text_editor::{Action, Edit};
 use iced::{Event, Size, Subscription, Task, clipboard, event, window};
 
-use crate::{editor::Document, platform};
+use crate::{
+    editor::Document,
+    platform,
+    preferences::{EditorFont, FontSize, PreferenceChange, Preferences, SettingsField, ThemeMode},
+};
 
 pub const EDITOR_ID: &str = "document-editor";
 pub const DEFAULT_ZOOM: u16 = 100;
@@ -35,6 +43,7 @@ pub enum Command {
     ResetZoom,
     Dismiss,
     About,
+    Settings,
     NextTab(bool),
     CloseWindow,
 }
@@ -66,6 +75,9 @@ pub enum Message {
     Picked(Option<PathBuf>),
     CloseWindow(window::Id),
     Confirm(Choice),
+    Preference(PreferenceChange),
+    SystemAppearance(bool),
+    AnimationFrame(Instant),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +103,7 @@ struct Close {
 enum Prompt {
     Unsaved(Close),
     About,
+    Settings(Option<SettingsField>),
     Error {
         message: String,
         resume: Option<Close>,
@@ -105,6 +118,7 @@ enum Picker {
 pub enum Notice<'a> {
     Unsaved,
     About,
+    Settings(Option<SettingsField>),
     Error(&'a str),
 }
 
@@ -123,6 +137,11 @@ pub struct App {
     window: Option<window::Id>,
     pub wrap: bool,
     pub zoom: u16,
+    pub preferences: Preferences,
+    pub system_light: bool,
+    pub preferences_error: Option<String>,
+    pub motion: Motion,
+    preferences_path: Option<PathBuf>,
     next_id: u64,
     prompt: Option<Prompt>,
     picker: Option<Picker>,
@@ -130,6 +149,14 @@ pub struct App {
 
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
+        let path = platform::preferences_path();
+        let preferences = path.as_deref().map(Preferences::load).unwrap_or_default();
+        let mut app = Self::with_preferences(preferences, path);
+        app.system_light = platform::system_is_light();
+        (app, focus(EDITOR_ID))
+    }
+
+    fn with_preferences(preferences: Preferences, preferences_path: Option<PathBuf>) -> Self {
         let mut app = Self {
             tabs: Vec::new(),
             active: 0,
@@ -140,12 +167,17 @@ impl App {
             window: None,
             wrap: true,
             zoom: DEFAULT_ZOOM,
+            preferences,
+            system_light: false,
+            preferences_error: None,
+            motion: Motion::default(),
+            preferences_path,
             next_id: 0,
             prompt: None,
             picker: None,
         };
         app.add_document(Document::default());
-        (app, focus(EDITOR_ID))
+        app
     }
 
     pub fn document(&self) -> &Document {
@@ -160,6 +192,7 @@ impl App {
         match self.prompt.as_ref()? {
             Prompt::Unsaved(_) => Some(Notice::Unsaved),
             Prompt::About => Some(Notice::About),
+            Prompt::Settings(field) => Some(Notice::Settings(*field)),
             Prompt::Error { message, .. } => Some(Notice::Error(message)),
         }
     }
@@ -169,7 +202,7 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, status, id| match event {
+        let events = event::listen_with(|event, status, id| match event {
             Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
                 Some(Message::WindowChanged(id, Some(size)))
             }
@@ -189,11 +222,47 @@ impl App {
                     .or_else(|| menu_key(&key, modifiers))
             }
             _ => None,
-        })
+        });
+        let motion = if self.motion.is_active() {
+            window::frames().map(Message::AnimationFrame)
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([
+            events,
+            platform::appearance_changes().map(Message::SystemAppearance),
+            motion,
+        ])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let had_dialog = self.prompt.is_some();
+        let task = self.update_inner(message);
+        if !self.preferences.animations {
+            self.motion = Motion::default();
+        } else {
+            if self.popup.is_none_or(|popup| popup.keyboard_focus) {
+                self.motion.clear_hover();
+            }
+            if self.prompt.is_none() {
+                self.motion.clear_dialog();
+            } else if !had_dialog {
+                self.motion.open_dialog(Instant::now());
+            }
+        }
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::SystemAppearance(light) => {
+                self.system_light = light;
+                return Task::none();
+            }
+            Message::AnimationFrame(at) => {
+                self.motion.advance(at);
+                return Task::none();
+            }
             Message::WindowChanged(id, size) => {
                 if let Some(size) = size {
                     self.size = size;
@@ -219,6 +288,19 @@ impl App {
         }
         if self.prompt.is_some() {
             return match message {
+                Message::Preference(change) if matches!(self.prompt, Some(Prompt::Settings(_))) => {
+                    self.prompt = Some(Prompt::Settings(None));
+                    self.update_preferences(change);
+                    Task::none()
+                }
+                Message::MenuKey(key) => match self.prompt {
+                    Some(Prompt::Settings(field)) => self.navigate_settings(field, key),
+                    _ => Task::none(),
+                },
+                Message::CloseWindow(id) if matches!(self.prompt, Some(Prompt::Settings(_))) => {
+                    self.prompt = None;
+                    self.begin_close(CloseTarget::Window(id))
+                }
                 Message::Confirm(choice) => self.confirm(choice),
                 Message::Command(Command::Dismiss) => self.confirm(Choice::Cancel),
                 _ => Task::none(),
@@ -229,7 +311,16 @@ impl App {
             Message::Command(command) => self.command(command),
             Message::ToggleMenu => self.toggle_menu(false),
             Message::MenuKey(key) => self.navigate_menu(key),
-            Message::MenuHover(action) => self.select_menu_item(action, false),
+            Message::MenuHover(action) => {
+                if self.preferences.animations
+                    && self
+                        .popup
+                        .is_some_and(|popup| popup.selected != Some(action))
+                {
+                    self.motion.hover_menu(action, Instant::now());
+                }
+                self.select_menu_item(action, false)
+            }
             Message::MenuChoose(action) => self.choose_menu(action, false),
             Message::TabMenu(id, x) => {
                 if self.tab_index(id).is_some() {
@@ -272,8 +363,85 @@ impl App {
             | Message::DismissPopup
             | Message::WindowChanged(..)
             | Message::Maximized(_)
+            | Message::Preference(_)
+            | Message::SystemAppearance(_)
+            | Message::AnimationFrame(_)
             | Message::TabScrolled(_) => Task::none(),
         }
+    }
+
+    fn navigate_settings(&mut self, field: Option<SettingsField>, key: MenuKey) -> Task<Message> {
+        match key {
+            MenuKey::Next(backward) => {
+                let field = cycle(&SettingsField::ORDER, field, backward);
+                self.prompt = Some(Prompt::Settings(Some(field)));
+            }
+            MenuKey::Left | MenuKey::Right | MenuKey::Enter => {
+                let backward = matches!(key, MenuKey::Left);
+                if let Some(field) = field {
+                    let prefs = self.preferences;
+                    let change = match field {
+                        SettingsField::Theme => PreferenceChange::Theme(cycle(
+                            &ThemeMode::OPTIONS,
+                            Some(prefs.theme),
+                            backward,
+                        )),
+                        SettingsField::Animations => {
+                            PreferenceChange::Animations(!prefs.animations)
+                        }
+                        SettingsField::Font => PreferenceChange::Font(cycle(
+                            EditorFont::available(),
+                            Some(prefs.editor_font.effective()),
+                            backward,
+                        )),
+                        SettingsField::FontSize => PreferenceChange::FontSize(cycle(
+                            &FontSize::OPTIONS,
+                            Some(prefs.font_size),
+                            backward,
+                        )),
+                        SettingsField::Close if matches!(key, MenuKey::Enter) => {
+                            return self.confirm(Choice::Cancel);
+                        }
+                        SettingsField::Close => return Task::none(),
+                    };
+                    self.update_preferences(change);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn update_preferences(&mut self, change: PreferenceChange) {
+        self.apply_preference(change);
+        self.preferences_error = self.save_preferences().err().map(|error| error.to_string());
+    }
+
+    fn apply_preference(&mut self, change: PreferenceChange) {
+        match change {
+            PreferenceChange::Theme(value) => self.preferences.theme = value,
+            PreferenceChange::Animations(value) => self.preferences.animations = value,
+            PreferenceChange::Font(value) => self.preferences.editor_font = value,
+            PreferenceChange::FontSize(value) => self.preferences.font_size = value,
+        }
+    }
+
+    fn save_preferences(&self) -> std::io::Result<()> {
+        let path = self
+            .preferences_path
+            .as_deref()
+            .ok_or_else(|| std::io::Error::other("Local preferences folder is unavailable."))?;
+        if let Ok(existing) = path.canonicalize()
+            && self
+                .tabs
+                .iter()
+                .any(|tab| tab.document.path() == Some(&existing))
+        {
+            return Err(std::io::Error::other(
+                "Close the preferences file in the editor to store changes.",
+            ));
+        }
+        self.preferences.save(path)
     }
 
     fn command(&mut self, command: Command) -> Task<Message> {
@@ -329,6 +497,10 @@ impl App {
                 self.activate(index);
             }
             Command::CloseWindow => return self.window_control(WindowControl::Close),
+            Command::Settings => {
+                self.prompt = Some(Prompt::Settings(None));
+                return Task::none();
+            }
             Command::About => {
                 self.prompt = Some(Prompt::About);
                 return Task::none();
@@ -350,6 +522,13 @@ impl App {
 
     fn activate(&mut self, index: usize) {
         if index != self.active {
+            if self.preferences.animations {
+                self.motion.switch_tab(
+                    self.tabs[self.active].id,
+                    self.tabs[index].id,
+                    Instant::now(),
+                );
+            }
             self.document_mut().invalidate_render_cache();
             self.active = index;
         }
@@ -633,6 +812,17 @@ impl App {
         });
         Task::none()
     }
+}
+
+fn cycle<T: Copy + PartialEq>(options: &[T], current: Option<T>, backward: bool) -> T {
+    let index = current.and_then(|current| options.iter().position(|item| *item == current));
+    let next = match (index, backward) {
+        (Some(index), false) => (index + 1) % options.len(),
+        (Some(index), true) => (index + options.len() - 1) % options.len(),
+        (None, false) => 0,
+        (None, true) => options.len() - 1,
+    };
+    options[next]
 }
 
 pub fn shortcut(
@@ -924,5 +1114,83 @@ mod tab_tests {
         let _ = app.update(Message::MenuKey(MenuKey::Right));
         let _ = app.update(Message::MenuKey(MenuKey::Enter));
         assert!(matches!(app.notice(), Some(Notice::About)));
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use iced::widget::text_editor::Motion as CursorMotion;
+
+    #[test]
+    fn changing_preferences_preserves_the_document_and_cancels_motion() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.conf");
+        let mut app = App::with_preferences(Preferences::default(), Some(path.clone()));
+        app.add_document(Document::default());
+        for ch in ['ї', 'a'] {
+            app.document_mut()
+                .perform(Action::Edit(Edit::Insert(ch)))
+                .unwrap();
+        }
+        app.document_mut()
+            .perform(Action::Select(CursorMotion::Left))
+            .unwrap();
+        let selection = app.document().content().selection();
+        let cursor = app.document().content().cursor();
+        let ids = app.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+        app.zoom = 130;
+
+        let _ = app.update(Message::Command(Command::Settings));
+        assert!(app.motion.is_active());
+        for change in [
+            PreferenceChange::Theme(ThemeMode::Light),
+            PreferenceChange::Animations(false),
+            PreferenceChange::Font(EditorFont::Figtree),
+            PreferenceChange::FontSize(FontSize::OPTIONS[6]),
+        ] {
+            let _ = app.update(Message::Preference(change));
+        }
+        assert!(!app.motion.is_active());
+        assert_eq!(Preferences::load(&path), app.preferences);
+        assert_eq!(app.zoom, 130);
+        assert_eq!(app.document().bytes(), "їa".as_bytes());
+        assert!(app.document().is_dirty());
+        assert_eq!(app.document().content().selection(), selection);
+        assert_eq!(app.document().content().cursor(), cursor);
+        assert!(app.document().can_undo());
+        let _ = app.update(Message::Confirm(Choice::Cancel));
+        let _ = app.update(Message::ActivateTab(ids[0]));
+        assert!(app.document().bytes().is_empty());
+        let _ = app.update(Message::ActivateTab(ids[1]));
+        assert_eq!(app.document().bytes(), "їa".as_bytes());
+        assert!(!app.motion.is_active());
+    }
+
+    #[test]
+    fn settings_never_replace_an_open_document_at_the_preferences_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.conf");
+        std::fs::write(&path, b"open draft").unwrap();
+        let mut app = App::with_preferences(Preferences::default(), Some(path.clone()));
+        app.open(&path).unwrap();
+        let _ = app.update(Message::Command(Command::Settings));
+        let _ = app.update(Message::Preference(PreferenceChange::Theme(
+            ThemeMode::Light,
+        )));
+        assert_eq!(app.preferences.theme, ThemeMode::Light);
+        assert!(app.preferences_error.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"open draft");
+    }
+
+    #[test]
+    fn system_notifications_update_only_system_mode() {
+        let mut app = App::with_preferences(Preferences::default(), None);
+        let _ = app.update(Message::SystemAppearance(true));
+        assert!(!app.preferences.theme.is_light(app.system_light));
+        app.apply_preference(PreferenceChange::Theme(ThemeMode::System));
+        assert!(app.preferences.theme.is_light(app.system_light));
+        let _ = app.update(Message::SystemAppearance(false));
+        assert!(!app.preferences.theme.is_light(app.system_light));
     }
 }

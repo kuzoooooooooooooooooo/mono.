@@ -15,6 +15,7 @@ pub const HEIGHT: f32 = 36.0;
 pub const TAB_STRIP: &str = "title-tabs";
 pub const TAB_LEFT: f32 = 44.0;
 const TAB_HEIGHT: f32 = 26.0;
+const TAB_EXTRAS: f32 = 45.0;
 const CAPTION_WIDTH: f32 = 42.0;
 const PLUS_WIDTH: f32 = 28.0;
 const DRAG_MIN: f32 = 48.0;
@@ -26,7 +27,7 @@ pub fn tab_extent(tab: &Tab) -> f32 {
         .chars()
         .map(|ch| if ch.len_utf8() > 2 { 2 } else { 1 })
         .sum();
-    (54.0 + columns as f32 * 6.5).clamp(96.0, 196.0) + 4.0
+    (TAB_EXTRAS + columns as f32 * 6.5).clamp(84.0, 187.0) + 4.0
 }
 
 pub fn tab_strip_width(tabs: &[Tab], width: f32) -> f32 {
@@ -92,7 +93,7 @@ pub fn title_bar(app: &App) -> Element<'_, Message> {
     }))
     .height(HEIGHT)
     .width(Fill)
-    .style(|_| container::Style::default().background(theme::CHROME))
+    .style(|scheme| container::Style::default().background(theme::tokens(scheme).chrome))
     .into()
 }
 
@@ -101,19 +102,16 @@ fn tab_view<'a>(app: &'a App, index: usize, tab: &'a Tab) -> Element<'a, Message
     let context = matches!(app.popup, Some(popup) if matches!(popup.kind, crate::app::PopupKind::Tab { id, .. } if id == tab.id));
     let title = tab.document.title();
     let extent = tab_extent(tab);
-    let max_columns = ((extent - 54.0) / 6.5).min(22.0) as usize;
-    let label_content = row![
-        Element::new(Icon(if tab.document.is_dirty() {
-            Glyph::Dirty
-        } else {
-            Glyph::Tab
-        })),
+    let max_columns = ((extent - TAB_EXTRAS) / 6.5).min(22.0) as usize;
+    let mut label_content = row![].spacing(4).align_y(Alignment::Center);
+    if tab.document.is_dirty() {
+        label_content = label_content.push(Element::new(Icon(Glyph::Dirty)));
+    }
+    let label_content = label_content.push(
         text(abbreviate(&title, max_columns))
             .size(12)
             .wrapping(text::Wrapping::None),
-    ]
-    .spacing(5)
-    .align_y(Alignment::Center);
+    );
     let label = button(
         container(label_content)
             .height(Fill)
@@ -123,7 +121,7 @@ fn tab_view<'a>(app: &'a App, index: usize, tab: &'a Tab) -> Element<'a, Message
     .width(Fill)
     .padding([0, 5])
     .on_press(Message::ActivateTab(tab.id))
-    .style(move |_, status| theme::tab_label(active, status));
+    .style(move |scheme, status| theme::tab_label(scheme, active, status));
     let full_title = tab.document.path().map_or_else(
         || title.clone(),
         |path| crate::platform::friendly_path(path).display().to_string(),
@@ -141,12 +139,15 @@ fn tab_view<'a>(app: &'a App, index: usize, tab: &'a Tab) -> Element<'a, Message
         false,
         false,
     );
+    let weight = app
+        .motion
+        .tab_weight(tab.id, active, std::time::Instant::now());
     let content = container(row![label, close].align_y(Alignment::Center))
         .padding([0, 3])
         .height(TAB_HEIGHT)
         .width(extent - 4.0)
         .clip(true)
-        .style(move |_| theme::tab(active, context));
+        .style(move |scheme| theme::tab(scheme, weight, context));
     row![
         stack![
             content,
@@ -200,7 +201,7 @@ fn icon_button(
             .height(if width == 22.0 { 22.0 } else { 26.0 })
             .padding(0)
             .on_press(message)
-            .style(move |_, status| theme::icon_button(active, danger, status)),
+            .style(move |scheme, status| theme::icon_button(scheme, active, danger, status)),
         title,
     )
     .into()
@@ -209,7 +210,6 @@ fn icon_button(
 #[derive(Clone, Copy)]
 enum Glyph {
     Document,
-    Tab,
     Dirty,
     Plus,
     Minimize,
@@ -220,20 +220,30 @@ enum Glyph {
 
 struct Icon(Glyph);
 
+impl Icon {
+    fn width(&self) -> f32 {
+        if matches!(self.0, Glyph::Dirty) {
+            8.0
+        } else {
+            16.0
+        }
+    }
+}
+
 impl Widget<Message, Theme, Renderer> for Icon {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(16.0), Length::Fixed(16.0))
+        Size::new(Length::Fixed(self.width()), Length::Fixed(16.0))
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, _: &layout::Limits) -> layout::Node {
-        layout::Node::new(Size::new(16.0, 16.0))
+        layout::Node::new(Size::new(self.width(), 16.0))
     }
 
     fn draw(
         &self,
         _: &Tree,
         renderer: &mut Renderer,
-        _: &Theme,
+        scheme: &Theme,
         style: &renderer::Style,
         layout: Layout<'_>,
         _: mouse::Cursor,
@@ -241,6 +251,7 @@ impl Widget<Message, Theme, Renderer> for Icon {
     ) {
         let p = layout.position();
         let color = style.text_color;
+        let colors = theme::tokens(scheme);
         let mut rect = |x, y, width, height, fill: Color| {
             renderer.fill_quad(
                 renderer::Quad {
@@ -256,12 +267,8 @@ impl Widget<Message, Theme, Renderer> for Icon {
             );
         };
         match self.0 {
-            Glyph::Document | Glyph::Tab => {
-                let ink = if matches!(self.0, Glyph::Document) {
-                    theme::PRIMARY
-                } else {
-                    color
-                };
+            Glyph::Document => {
+                let ink = colors.primary;
                 rect(4.0, 2.0, 6.0, 1.0, ink);
                 rect(4.0, 3.0, 1.0, 10.0, ink);
                 rect(4.0, 13.0, 8.0, 1.0, ink);
@@ -269,15 +276,13 @@ impl Widget<Message, Theme, Renderer> for Icon {
                 rect(9.0, 3.0, 1.0, 3.0, ink);
                 rect(10.0, 4.0, 1.0, 1.0, ink);
                 rect(10.0, 5.0, 1.0, 1.0, ink);
-                if matches!(self.0, Glyph::Document) {
-                    rect(6.0, 8.0, 4.0, 1.0, theme::ACCENT);
-                    rect(6.0, 10.0, 3.0, 1.0, ink);
-                }
+                rect(6.0, 8.0, 4.0, 1.0, colors.accent);
+                rect(6.0, 10.0, 3.0, 1.0, ink);
             }
             Glyph::Dirty => {
-                rect(6.0, 5.0, 4.0, 1.0, theme::ACCENT);
-                rect(5.0, 6.0, 6.0, 4.0, theme::ACCENT);
-                rect(6.0, 10.0, 4.0, 1.0, theme::ACCENT);
+                rect(2.0, 6.0, 4.0, 1.0, colors.accent);
+                rect(1.0, 7.0, 6.0, 2.0, colors.accent);
+                rect(2.0, 9.0, 4.0, 1.0, colors.accent);
             }
             Glyph::Plus => {
                 rect(3.0, 7.0, 10.0, 1.0, color);

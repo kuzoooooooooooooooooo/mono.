@@ -125,6 +125,7 @@ impl App {
                 item("Save", "Ctrl+S", Command::Save, true),
                 item("Save As…", "Ctrl+Shift+S", Command::SaveAs, true),
                 item("Close tab", "Ctrl+W", Command::CloseTab, true),
+                item("Settings…", "", Command::Settings, true),
                 item("Close window", "Alt+F4", Command::CloseWindow, true),
             ],
             Category::Edit => {

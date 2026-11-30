@@ -24,7 +24,7 @@ pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
         match popup.kind {
             PopupKind::Main { category } => {
                 layers = layers.push(position(
-                    panel(categories(), ROOT_WIDTH, popup, category),
+                    panel(app, categories(), ROOT_WIDTH, popup, category),
                     INSET,
                     TOP,
                 ));
@@ -36,7 +36,7 @@ pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
                         - 2.0 * PANEL_PADDING
                         - INSET;
                     layers = layers.push(position(
-                        panel(items, MENU_WIDTH, popup, None),
+                        panel(app, items, MENU_WIDTH, popup, None),
                         INSET + ROOT_WIDTH - 2.0,
                         top.min(max_top).max(INSET),
                     ));
@@ -45,7 +45,11 @@ pub fn overlay(app: &App, popup: Popup) -> Element<'_, Message> {
             PopupKind::Tab { id, x } => {
                 let items = app.tab_items(id);
                 let left = x.clamp(INSET, (size.width - MENU_WIDTH - INSET).max(INSET));
-                layers = layers.push(position(panel(items, MENU_WIDTH, popup, None), left, TOP));
+                layers = layers.push(position(
+                    panel(app, items, MENU_WIDTH, popup, None),
+                    left,
+                    TOP,
+                ));
             }
         }
         layers.into()
@@ -64,6 +68,7 @@ fn position(element: Element<'_, Message>, left: f32, top: f32) -> Element<'_, M
 }
 
 fn panel<'a>(
+    app: &App,
     items: impl IntoIterator<Item = MenuItem>,
     width: f32,
     popup: Popup,
@@ -81,13 +86,16 @@ fn panel<'a>(
         let enabled = item.enabled;
         let selected = popup.selected == Some(action) && enabled;
         let focused = selected && popup.keyboard_focus;
+        let weight = app.motion.menu_weight(action, std::time::Instant::now());
         let label = row![
             text(item.label).size(11),
             Space::new().width(Fill),
-            text(trailing).size(11).color(if enabled {
-                theme::SECONDARY
-            } else {
-                theme::MUTED
+            text(trailing).size(11).style(move |scheme| text::Style {
+                color: Some(if enabled {
+                    theme::tokens(scheme).secondary
+                } else {
+                    theme::tokens(scheme).muted
+                }),
             }),
         ]
         .align_y(Alignment::Center);
@@ -96,7 +104,9 @@ fn panel<'a>(
             .width(Fill)
             .height(ROW_HEIGHT)
             .on_press_maybe(enabled.then_some(Message::MenuChoose(action)))
-            .style(move |_, status| theme::menu_item(selected, focused, parent, status));
+            .style(move |scheme, status| {
+                theme::menu_item(scheme, selected, weight, focused, parent, status)
+            });
         rows = if enabled {
             rows.push(mouse_area(button).on_enter(Message::MenuHover(action)))
         } else {

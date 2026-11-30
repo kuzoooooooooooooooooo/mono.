@@ -1,6 +1,7 @@
 mod app;
 pub mod editor;
 mod platform;
+mod preferences;
 mod theme;
 mod ui;
 
@@ -22,7 +23,7 @@ pub fn run() -> iced::Result {
             .ok(),
             ..Default::default()
         })
-        .theme(theme::dark)
+        .theme(theme::appearance)
         .subscription(app::App::subscription)
         .run()
 }

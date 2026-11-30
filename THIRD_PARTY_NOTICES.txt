@@ -1,4 +1,4 @@
-Third-party notices for mono.notepad 0.1.0-alpha.2.1 (Windows x64)
+Third-party notices for mono.notepad 0.1.0-alpha.2.2 (Windows x64)
 
 Figtree Regular v2.0.3 is copyright 2022 The Figtree Project Authors
 (https://github.com/erikdkennedy/figtree) and distributed under the SIL Open

@@ -1,5 +1,6 @@
 pub(crate) mod chrome;
 mod menus;
+mod settings;
 
 use iced::widget::text_editor::{self, Binding};
 use iced::widget::{
@@ -22,7 +23,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layout = layout.push(chrome::InputRegion::Frame.element());
     }
     if let Some(notice) = app.notice() {
-        layout = layout.push(prompt(app, notice));
+        let dialog = match notice {
+            Notice::Settings(field) => settings::dialog(app, field),
+            notice => prompt(app, notice),
+        };
+        layout = layout.push(dialog_overlay(app, dialog));
     } else if let Some(popup) = app.popup {
         layout = layout.push(menus::overlay(app, popup));
     }
@@ -36,11 +41,16 @@ fn editor_area(app: &App) -> Element<'_, Message> {
 
     responsive(move |size| {
         let columns = app.document().longest_line() as f32;
-        // Consolas and the Linux monospace are narrower than a full em.
-        let width = (columns * editor_size(app) * 0.65 + 32.0).max(size.width);
+        use crate::preferences::EditorFont;
+        let width_factor = match app.preferences.editor_font {
+            EditorFont::Figtree | EditorFont::SegoeUi => 1.0,
+            _ => 0.65,
+        };
+        let width = (columns * editor_size(app) * width_factor + 32.0).max(size.width);
         scrollable(editor(app, Some(width)))
             .width(Fill)
             .height(Fill)
+            .style(theme::scrollbar)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(8).spacing(0),
             ))
@@ -50,14 +60,14 @@ fn editor_area(app: &App) -> Element<'_, Message> {
 }
 
 fn editor_size(app: &App) -> f32 {
-    15.0 * f32::from(app.zoom) / 100.0
+    app.preferences.font_size.pixels() * f32::from(app.zoom) / 100.0
 }
 
 fn editor(app: &App, width: Option<f32>) -> Element<'_, Message> {
     let document = app.document();
     let mut editor = text_editor::TextEditor::new(document.content())
         .id(EDITOR_ID)
-        .font(theme::editor_font())
+        .font(app.preferences.editor_font.resolve())
         .size(editor_size(app))
         .padding([12, 16])
         .height(Fill)
@@ -118,7 +128,9 @@ fn status(app: &App) -> Element<'_, Message> {
     let stats = row![
         text(format!("Ln {line}, Col {column}"))
             .size(12)
-            .color(theme::PRIMARY),
+            .style(|scheme| text::Style {
+                color: Some(theme::tokens(scheme).primary)
+            }),
         text(format!(
             "{lines} {}",
             if lines == 1 { "line" } else { "lines" }
@@ -145,7 +157,7 @@ fn status(app: &App) -> Element<'_, Message> {
         .height(24)
         .align_y(Alignment::Center)
         .padding([0, 12])
-        .style(|_| container::Style::default().color(theme::SECONDARY))
+        .style(|scheme| container::Style::default().color(theme::tokens(scheme).secondary))
         .into()
 }
 
@@ -153,7 +165,7 @@ fn divider() -> iced::widget::Container<'static, Message> {
     container(Space::new())
         .width(Fill)
         .height(1)
-        .style(|_| container::Style::default().background(theme::BORDER))
+        .style(|scheme| container::Style::default().background(theme::tokens(scheme).border))
 }
 
 fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {
@@ -178,31 +190,47 @@ fn prompt<'a>(app: &App, notice: Notice<'a>) -> Element<'a, Message> {
             ),
             row![prompt_button("OK", Choice::Cancel, true)],
         ),
+        Notice::Settings(_) => unreachable!("settings uses its own dialog"),
         Notice::Error(message) => (
             "File or editor error",
             message.to_owned(),
             row![prompt_button("OK", Choice::Cancel, true)],
         ),
     };
-    let dialog = container(
+    container(
         column![
             text(heading).size(18),
-            container(scrollable(text(detail).size(12)).height(Length::Shrink)).max_height(112),
+            container(
+                scrollable(text(detail).size(12))
+                    .style(theme::scrollbar)
+                    .height(Length::Shrink)
+            )
+            .max_height(112),
             row![Space::new().width(Fill), actions.spacing(8)],
         ]
         .spacing(16),
     )
     .style(theme::panel)
     .padding(16)
-    .width(420);
+    .width(420)
+    .into()
+}
+
+fn dialog_overlay<'a>(app: &App, dialog: Element<'a, Message>) -> Element<'a, Message> {
+    let weight = app.motion.scrim_weight(std::time::Instant::now());
     opaque(
         container(dialog)
             .width(Fill)
             .height(Fill)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
-            .style(|_| {
-                container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.62))
+            .style(move |scheme| {
+                container::Style::default().background(Color::from_rgba(
+                    0.0,
+                    0.0,
+                    0.0,
+                    theme::tokens(scheme).scrim_alpha * weight,
+                ))
             }),
     )
 }
@@ -211,5 +239,5 @@ fn prompt_button(label: &str, choice: Choice, primary: bool) -> iced::widget::Bu
     button(text(label).size(12))
         .padding([7, 12])
         .on_press(Message::Confirm(choice))
-        .style(move |_, status| theme::action(primary, status))
+        .style(move |scheme, status| theme::action(scheme, primary, status))
 }

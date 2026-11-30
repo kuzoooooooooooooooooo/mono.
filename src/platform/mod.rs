@@ -153,6 +153,42 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn preferences_path() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        absolute_env("LOCALAPPDATA").or_else(|| absolute_env("APPDATA"))
+    } else {
+        absolute_env("XDG_CONFIG_HOME")
+            .or_else(|| absolute_env("HOME").map(|home| home.join(".config")))
+    }?;
+    let directory = if cfg!(windows) {
+        "mono.notepad"
+    } else {
+        "mono-notepad"
+    };
+    Some(base.join(directory).join("preferences.conf"))
+}
+
+fn absolute_env(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+#[cfg(windows)]
+mod windows_appearance;
+#[cfg(windows)]
+pub use windows_appearance::{appearance_changes, system_is_light};
+
+#[cfg(not(windows))]
+pub fn system_is_light() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn appearance_changes() -> iced::Subscription<bool> {
+    iced::Subscription::none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

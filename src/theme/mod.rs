@@ -1,56 +1,127 @@
-use iced::widget::{button, container, scrollable, text_editor};
-use iced::{Background, Border, Color, Font, Theme, color};
+use std::sync::OnceLock;
 
-pub const CHROME: Color = color!(0x080808);
-pub const EDITOR: Color = color!(0x0C0C0D);
-pub const MENU: Color = color!(0x090909);
-pub const ACTIVE: Color = color!(0x161616);
-pub const HOVER: Color = color!(0x181818);
-pub const BORDER: Color = color!(0x222222);
-pub const PRIMARY: Color = color!(0xE0E0E0);
-pub const SECONDARY: Color = color!(0x858585);
-pub const MUTED: Color = color!(0x797979);
-pub const ACCENT: Color = color!(0xB5BDED);
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list, scrollable, text_editor, toggler};
+use iced::{Background, Border, Color, Theme, color};
 
-pub fn dark(_: &crate::app::App) -> Theme {
-    Theme::custom(
-        "mono.",
-        iced::theme::Palette {
-            background: CHROME,
-            text: PRIMARY,
-            primary: ACCENT,
-            ..Theme::Dark.palette()
-        },
+#[derive(Clone, Copy)]
+pub struct Tokens {
+    pub chrome: Color,
+    pub editor: Color,
+    pub menu: Color,
+    pub active: Color,
+    pub inactive: Color,
+    pub hover: Color,
+    pub border: Color,
+    pub primary: Color,
+    pub secondary: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub scrim_alpha: f32,
+}
+
+const DARK: Tokens = Tokens {
+    chrome: color!(0x080808),
+    editor: color!(0x0C0C0D),
+    menu: color!(0x090909),
+    active: color!(0x161616),
+    inactive: color!(0x090909),
+    hover: color!(0x181818),
+    border: color!(0x222222),
+    primary: color!(0xE0E0E0),
+    secondary: color!(0x858585),
+    muted: color!(0x797979),
+    accent: color!(0xB5BDED),
+    on_accent: color!(0x080808),
+    scrim_alpha: 0.62,
+};
+
+const LIGHT: Tokens = Tokens {
+    chrome: color!(0xEEEEEF),
+    editor: color!(0xFAFAFA),
+    menu: Color::WHITE,
+    active: Color::WHITE,
+    inactive: color!(0xEEEEEF),
+    hover: color!(0xE5E5E8),
+    border: color!(0xDEDEE2),
+    primary: color!(0x242428),
+    secondary: color!(0x68686E),
+    muted: color!(0x73737B),
+    accent: color!(0x62699D),
+    on_accent: Color::WHITE,
+    scrim_alpha: 0.30,
+};
+
+pub fn tokens(theme: &Theme) -> Tokens {
+    if theme.extended_palette().is_dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+pub fn appearance(app: &crate::app::App) -> Theme {
+    static MONO_LIGHT: OnceLock<Theme> = OnceLock::new();
+    static MONO_DARK: OnceLock<Theme> = OnceLock::new();
+    let (slot, name, base, colors) = if app.preferences.theme.is_light(app.system_light) {
+        (&MONO_LIGHT, "mono. Light", Theme::Light, LIGHT)
+    } else {
+        (&MONO_DARK, "mono. Dark", Theme::Dark, DARK)
+    };
+    slot.get_or_init(|| {
+        Theme::custom(
+            name,
+            iced::theme::Palette {
+                background: colors.chrome,
+                text: colors.primary,
+                primary: colors.accent,
+                ..base.palette()
+            },
+        )
+    })
+    .clone()
+}
+
+fn blend(a: Color, b: Color, progress: f32) -> Color {
+    let channel = |a: f32, b: f32| a + (b - a) * progress;
+    Color::from_rgba(
+        channel(a.r, b.r),
+        channel(a.g, b.g),
+        channel(a.b, b.b),
+        channel(a.a, b.a),
     )
 }
 
-pub fn editor_font() -> Font {
-    if cfg!(windows) {
-        Font::with_name("Consolas")
-    } else {
-        Font::MONOSPACE
-    }
-}
-
-pub fn editor_style(_: &Theme, _: text_editor::Status) -> text_editor::Style {
+pub fn editor_style(theme: &Theme, _: text_editor::Status) -> text_editor::Style {
+    let colors = tokens(theme);
     text_editor::Style {
-        background: EDITOR.into(),
+        background: colors.editor.into(),
         border: Border::default(),
-        placeholder: SECONDARY,
-        value: PRIMARY,
-        selection: Color { a: 0.30, ..ACCENT },
+        placeholder: colors.secondary,
+        value: colors.primary,
+        selection: Color {
+            a: 0.30,
+            ..colors.accent
+        },
     }
 }
 
-pub fn panel(_: &Theme) -> container::Style {
+pub fn panel(theme: &Theme) -> container::Style {
+    let colors = tokens(theme);
     container::Style::default()
-        .background(MENU)
-        .border(outline(BORDER, 6.0))
+        .background(colors.menu)
+        .border(outline(colors.border, 6.0))
 }
 
-pub fn tab(active: bool, context: bool) -> container::Style {
-    let background = if active { ACTIVE } else { MENU };
-    let border = if context { ACCENT } else { BORDER };
+pub fn tab(theme: &Theme, active_weight: f32, context: bool) -> container::Style {
+    let colors = tokens(theme);
+    let background = blend(colors.inactive, colors.active, active_weight);
+    let border = if context {
+        colors.accent
+    } else {
+        colors.border
+    };
     container::Style::default()
         .background(background)
         .border(outline(border, 5.0))
@@ -64,18 +135,18 @@ fn outline(color: Color, radius: f32) -> Border {
     }
 }
 
-fn control(status: button::Status) -> button::Style {
+fn control(colors: Tokens, status: button::Status) -> button::Style {
     let background = match status {
-        button::Status::Pressed => ACTIVE,
-        button::Status::Hovered => HOVER,
+        button::Status::Pressed => colors.active,
+        button::Status::Hovered => colors.hover,
         _ => Color::TRANSPARENT,
     };
     button::Style {
         background: Some(Background::Color(background)),
         text_color: if status == button::Status::Disabled {
-            MUTED
+            colors.muted
         } else {
-            PRIMARY
+            colors.primary
         },
         border: Border {
             radius: 4.0.into(),
@@ -85,59 +156,132 @@ fn control(status: button::Status) -> button::Style {
     }
 }
 
-pub fn icon_button(active: bool, danger: bool, status: button::Status) -> button::Style {
-    let mut style = control(status);
+pub fn icon_button(
+    theme: &Theme,
+    active: bool,
+    danger: bool,
+    status: button::Status,
+) -> button::Style {
+    let colors = tokens(theme);
+    let mut style = control(colors, status);
     let interactive = matches!(status, button::Status::Hovered | button::Status::Pressed);
     if danger && interactive {
         style.background = Some(color!(0xA52B36).into());
+        style.text_color = Color::WHITE;
     } else if active && !interactive {
-        style.background = Some(ACTIVE.into());
+        style.background = Some(colors.active.into());
     }
     style
 }
 
-pub fn tab_label(active: bool, status: button::Status) -> button::Style {
-    let mut style = control(status);
+pub fn tab_label(theme: &Theme, active: bool, status: button::Status) -> button::Style {
+    let colors = tokens(theme);
+    let mut style = control(colors, status);
     if !active && status == button::Status::Active {
-        style.text_color = SECONDARY;
+        style.text_color = colors.secondary;
     }
     style
 }
 
 pub fn menu_item(
+    theme: &Theme,
     selected: bool,
+    weight: f32,
     keyboard_focus: bool,
     parent: bool,
     status: button::Status,
 ) -> button::Style {
-    let mut style = control(status);
+    let colors = tokens(theme);
+    let mut style = control(colors, status);
     style.border.radius = 3.0.into();
     if selected || parent {
-        let fill = if selected { HOVER } else { ACTIVE };
+        let fill = if selected {
+            blend(colors.menu, colors.hover, weight)
+        } else {
+            colors.active
+        };
         style.background = Some(fill.into());
     }
     if keyboard_focus {
-        style.border = outline(ACCENT, 3.0);
+        style.border = outline(colors.accent, 3.0);
     }
     style
 }
 
 pub fn scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let colors = tokens(theme);
     let mut style = scrollable::default(theme, status);
     style.horizontal_rail.background = None;
-    style.horizontal_rail.scroller.background = SECONDARY.into();
+    style.horizontal_rail.scroller.background = colors.secondary.into();
+    style.vertical_rail.background = None;
+    style.vertical_rail.scroller.background = colors.secondary.into();
     style
 }
 
-pub fn action(primary: bool, status: button::Status) -> button::Style {
-    let mut style = control(status);
+pub fn action(theme: &Theme, primary: bool, status: button::Status) -> button::Style {
+    let colors = tokens(theme);
+    let mut style = control(colors, status);
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     if primary {
-        style.background = Some(if hovered { PRIMARY } else { ACCENT }.into());
-        style.text_color = CHROME;
+        let background = if hovered {
+            blend(colors.accent, colors.on_accent, 0.10)
+        } else {
+            colors.accent
+        };
+        style.background = Some(background.into());
+        style.text_color = colors.on_accent;
     } else {
-        style.background = Some(if hovered { HOVER } else { ACTIVE }.into());
-        style.border = outline(BORDER, 4.0);
+        style.background = Some(if hovered { colors.hover } else { colors.active }.into());
+        style.border = outline(colors.border, 4.0);
     }
+    style
+}
+
+pub fn dropdown(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let colors = tokens(theme);
+    let active = matches!(
+        status,
+        pick_list::Status::Hovered | pick_list::Status::Opened { .. }
+    );
+    pick_list::Style {
+        text_color: colors.primary,
+        placeholder_color: colors.muted,
+        handle_color: colors.secondary,
+        background: if active { colors.hover } else { colors.editor }.into(),
+        border: outline(if active { colors.accent } else { colors.border }, 4.0),
+    }
+}
+
+pub fn dropdown_menu(theme: &Theme) -> menu::Style {
+    let colors = tokens(theme);
+    menu::Style {
+        background: colors.menu.into(),
+        border: outline(colors.border, 6.0),
+        text_color: colors.primary,
+        selected_text_color: colors.primary,
+        selected_background: colors.hover.into(),
+        shadow: Default::default(),
+    }
+}
+
+pub fn toggle(theme: &Theme, status: toggler::Status) -> toggler::Style {
+    let colors = tokens(theme);
+    let (enabled, hover) = match status {
+        toggler::Status::Active { is_toggled } | toggler::Status::Disabled { is_toggled } => {
+            (is_toggled, false)
+        }
+        toggler::Status::Hovered { is_toggled } => (is_toggled, true),
+    };
+    let mut style = toggler::default(theme, status);
+    style.background = if enabled { colors.accent } else { colors.hover }.into();
+    style.background_border_color = if hover { colors.accent } else { colors.border };
+    style.background_border_width = 1.0;
+    style.foreground = if enabled {
+        colors.on_accent
+    } else {
+        colors.secondary
+    }
+    .into();
+    style.padding_ratio = 0.20;
     style
 }

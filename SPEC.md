@@ -1,6 +1,6 @@
-# mono.notepad · Phase 02
+# mono.notepad · Phase 02.2
 
-Version **0.1.0-alpha.2.1** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
+Version **0.1.0-alpha.2.2** targets Windows 10 and Windows 11 x64. The editor supports creating, opening, editing, saving, switching, and closing text documents. Clipboard commands, per-tab history, word wrap, and zoom work from the editor and menus. Linux remains a development platform.
 
 ## Architecture
 
@@ -9,7 +9,7 @@ Version **0.1.0-alpha.2.1** targets Windows 10 and Windows 11 x64. The editor su
 | `src/main.rs`, `src/lib.rs` | Executable entry point, Windows GUI subsystem, and Iced window configuration |
 | `src/app.rs` | Tab and window lifecycle, close transactions, command dispatch, and menu state |
 | `src/editor/` | Text state, history, encoding, line endings, and statistics |
-| `src/platform/` | Native file pickers, file reveal, and file I/O |
+| `src/platform/` | Native file pickers, file reveal, file I/O, and Windows system appearance |
 | `src/ui/`, `src/theme/` | Widget layout and mono. visual styles |
 | `assets/` | Local icon source, taskbar image, and Windows executable resources |
 | `tests/` | Document integration tests and Windows smoke checklist |
@@ -34,6 +34,15 @@ Direct dependencies declare MIT (Iced, RFD) or MIT/Apache-2.0 (Tempfile), and Ti
 - Right-click a tab for Close, Close others, Close left, Close right, and Close all. Middle-click closes one tab. Copy file path and Reveal in File Explorer require an on-disk path. The Linux development build opens the containing folder through the desktop opener.
 - Close operations collect stable target IDs and present dirty-document prompts in tab order. All targeted tabs remain open until the prompts are resolved. Cancel keeps unsaved edits and restores the original selection. Successful saves remain on disk. Closing every tab creates a blank one.
 - Tab overflow scrolls horizontally and leaves space for the plus, drag region, and caption controls. Status shows a one-based logical line and Unicode-scalar column at the caret.
+
+## Appearance and editor preferences
+
+- Settings is under File and has two sections. Appearance has Dark, Light, and System plus an Animations on/off switch. Editor has a font family chooser and sizes 12, 13, 14, 15, 16, 18, 20, and 24 px.
+- Dark, motion on, and 15 px are the defaults. The editor defaults to Consolas on Windows when installed and system monospace otherwise. Installed Cascadia Mono and Segoe UI are offered along with embedded Figtree and system monospace. A missing configured face falls back to system monospace. Zoom multiplies the base size independently. The Figtree UI font and document state are independent of the editor choices.
+- The versioned `preferences.conf` lives under `%LOCALAPPDATA%\mono.notepad` on Windows, with `%APPDATA%` as a fallback, or under `$XDG_CONFIG_HOME/mono-notepad` on Linux, defaulting to `~/.config/mono-notepad`. It stores four preferences as text. Missing or unreadable files fall back to defaults. Invalid values use their defaults, and unsupported schema versions recover to the default configuration. Writes use a same-directory temporary file and atomic replacement. If the preferences file itself is open in the editor, settings changes stay in memory and the dialog reports the failed save.
+- System mode reads the current per-user Windows app theme and watches registry notifications for changes. The watcher blocks between notifications. Linux currently uses Dark for System. Manual Windows desktop testing is required for live changes and picker appearance.
+- Optional motion is driven by Iced frame events while a transition is active. Active-tab and menu-hover fills interpolate for 80 ms, and the modal scrim fades in for 120 ms. Disabling animations clears in-flight transitions. There is no repeating animation timer. Whole-menu and whole-dialog fades, ordinary button and toggle transitions, theme interpolation, and editing animations are omitted.
+- Windows system appearance uses `windows-sys`, already present in the locked graph, as a direct Windows-only dependency. Upstream dependencies, the renderer, and the bundled font are otherwise unchanged.
 
 ## Performance and alpha limits
 
