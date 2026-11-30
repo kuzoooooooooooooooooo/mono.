@@ -167,6 +167,23 @@ Median open-to-first-paint was 483 ms (283–593) against 167 ms (110–213). Bo
 
 The additional matrix uses one run per build and later cases can reflect allocator pages retained from earlier ones. The nearly unchanged fresh long-line result isolates the cost of laying out and caching one unusually large visual line. Windows working set and private memory can be sampled using the built-in counters. [Windows benchmark instructions](README.md#compare-memory-on-windows)
 
+## Phase 04 release benchmark
+
+Three fresh Linux x86-64 X11 release runs per build at a 1000 × 700 window and 100% scaling. Each opened the exact Phase 03.1 fixture described above. Whole-process RSS includes resident shared pages. Stage peaks use samples about 10 ms apart and can miss shorter excursions. The wheel train sent 40 downward wheel steps over about 0.7 seconds with Animations on. The edit stage typed one character and waited 1.8 seconds. In the recovery-on runs this included writing the draft and its baseline. Both test files and the untitled draft were opened before recording the matched three-tab state.
+
+| RSS in MiB, median | Phase 03.1 | Phase 04 off | Phase 04 on |
+| --- | ---: | ---: | ---: |
+| Empty idle RSS | 12.62 | 12.75 | 12.95 |
+| Peak opening RSS | 38.39 | 38.52 | 38.66 |
+| Settled open RSS | 38.39 | 38.52 | 38.67 |
+| Peak wheel train RSS | 38.77 | 39.12 | 39.20 |
+| Peak edit and recovery-window RSS | 43.97 | 44.19 | 44.30 |
+| Settled after closing the large tab RSS | 15.58 | 15.93 | 16.04 |
+| Matched three-tab state RSS | 41.58 | 41.72 | 41.92 |
+| Three tabs restored in a fresh process RSS | — | — | 37.59 |
+
+The median process CPU times in table order were 60, 50, 60 ms over the 3-second empty idle sample and 780, 900, 920 ms during the 1.3-second wheel sample. The subsequent wheel settle sample recorded 0 ms median CPU time with recovery on. Linux release executables were 6,863,480 bytes for Phase 03.1 and 7,002,016 bytes for Phase 04. These measurements describe the Linux builds. The Windows Phase 04 memory comparison requires a desktop run.
+
 ## Roadmap
 
 Measure startup, idle consumption, and executable size on Windows. Improve large-document history and refine unmeasured scroll distances. Evaluate full Linux support after the Windows foundation is validated.
