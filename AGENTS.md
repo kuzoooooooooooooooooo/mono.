@@ -1,0 +1,9 @@
+# Development rules
+
+- Keep mono.notepad a native Rust and Iced desktop editor. Target Windows 10 and Windows 11 x64 first and isolate system-specific behavior in `src/platform/`.
+- Follow [SPEC.md](SPEC.md) and [DESIGN.md](DESIGN.md). Prioritize editing and safe file handling. Add dependencies and interface elements only when they address a product requirement.
+- Preserve UTF-8 BOM and line endings, including mixed line endings. Replace files only after preparing the complete output. Advance the saved document state only after a successful write. Keep explicit confirmation for unsaved changes and file overwrites.
+- Use safe Rust for application code. Keep document logic independently testable, and add targeted regression tests for changes to file handling, editing, and tab lifecycle.
+- Before submitting changes, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`. Use Windows CI and the Windows smoke checklist for changes to the GUI or distribution.
+- Commit `Cargo.lock` with dependency changes. Review compatibility, features, and license terms. Refresh the Windows third-party notices when the shipped dependency graph changes.
+- Keep performance claims tied to measured builds and test environments. Product licensing, release publication, and merging require the project owner's approval.

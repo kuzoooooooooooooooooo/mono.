@@ -1,0 +1,19 @@
+mod app;
+pub mod editor;
+mod platform;
+mod theme;
+mod ui;
+
+pub fn run() -> iced::Result {
+    iced::application(app::App::boot, app::App::update, ui::view)
+        .title("mono.notepad")
+        .window(iced::window::Settings {
+            size: iced::Size::new(1000.0, 700.0),
+            min_size: Some(iced::Size::new(480.0, 320.0)),
+            exit_on_close_request: false,
+            ..Default::default()
+        })
+        .theme(theme::dark)
+        .subscription(app::App::subscription)
+        .run()
+}
